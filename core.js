@@ -245,11 +245,15 @@ function blur(src, w, h) {
 export function readExif(buf) {
   const d = new DataView(buf), out = {};
   try {
-    if (d.getUint16(0) !== 0xFFD8) return out;
     let p = 2;
-    while (d.getUint16(p) !== 0xFFE1 || d.getUint32(p + 4) !== 0x45786966) {
-      if (d.getUint8(p) !== 0xFF || d.getUint16(p) === 0xFFDA) return out;
-      p += 2 + d.getUint16(p + 2);
+    if (d.getUint32(4) === 0x66747970) {  // HEIC('ftyp'): 'Exif\0\0' 바로 뒤에 II*나 MM*가 오는 곳을 찾는다
+      for (p = 8; d.getUint32(p + 4) !== 0x45786966 || d.getUint16(p + 8) || ![0x49492A00, 0x4D4D002A].includes(d.getUint32(p + 10));) p++;
+    } else {
+      if (d.getUint16(0) !== 0xFFD8) return out;
+      while (d.getUint16(p) !== 0xFFE1 || d.getUint32(p + 4) !== 0x45786966) {
+        if (d.getUint8(p) !== 0xFF || d.getUint16(p) === 0xFFDA) return out;
+        p += 2 + d.getUint16(p + 2);
+      }
     }
     const base = p + 10, le = d.getUint16(base) === 0x4949;
     const u16 = o => d.getUint16(base + o, le), u32 = o => d.getUint32(base + o, le);

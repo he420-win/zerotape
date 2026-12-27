@@ -43,16 +43,25 @@ $('region').onchange = e => { region = e.target.value; changeUnit(REGIONS[region
 $('unit').onchange = e => { changeUnit(e.target.value); keep(); };
 function keep() { store.set({ lang, region, unit, cams }); translate(); }
 
+// 안드로이드 웹 화면은 HEIC를 못 연다. 앱에서는 기기의 해독기(PhotoPlugin)로 JPEG를 만들어 쓴다
+async function toJpeg(blob) {
+  const cap = window.Capacitor;
+  if (cap?.getPlatform?.() !== 'android') throw Error('badPhoto');
+  const data = await new Promise((ok, no) => { const r = new FileReader(); r.onload = () => ok(r.result.split(',')[1]); r.onerror = no; r.readAsDataURL(blob); });
+  return 'data:image/jpeg;base64,' + (await cap.nativePromise('Photo', 'toJpeg', { data })).data;
+}
 async function load(file) {
   // 안드로이드 태블릿에서 갤러리 사진 읽기가 한 번 실패한 적이 있어, 한 번에 다 읽고 실패하면 잠시 뒤 다시 읽는다
   const read = () => file.arrayBuffer(), buf = await read().catch(() => new Promise(r => setTimeout(r, 500)).then(read));
   const img = new Image(), src = document.createElement('canvas'), g = src.getContext('2d', { willReadFrequently: true });
+  const show = u => new Promise((ok, no) => { img.onload = ok; img.onerror = () => no(Error('badPhoto')); img.src = u; });
+  const blob = new Blob([buf], { type: file.type }), url = URL.createObjectURL(blob);
   try {  // <img>는 1~2억 화소 사진을 브라우저가 줄여서 풀 수 있어 메모리가 적은 기기에서도 버틴다
-    await new Promise((ok, no) => { img.onload = ok; img.onerror = () => no(Error('badPhoto')); img.src = URL.createObjectURL(new Blob([buf], { type: file.type })); });
+    await show(url).catch(async e => show(await toJpeg(blob).catch(() => { throw e; })));
     const { naturalWidth: w, naturalHeight: h } = img, k = Math.min(1, 4096 / Math.max(w, h));
     src.width = Math.round(w * k); src.height = Math.round(h * k);
     g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, src.width, src.height);
-  } finally { URL.revokeObjectURL(img.src); }
+  } finally { URL.revokeObjectURL(url); }
   return { src, g, cam: camera(readExif(buf), src.width, src.height, cams) };
 }
 const drop = p => { if (p) p.src.width = p.src.height = 0; };  // 큰 사진의 메모리를 바로 돌려준다
