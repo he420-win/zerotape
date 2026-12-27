@@ -1,5 +1,5 @@
-import { measure, misfit, stance, calibrate, findRef, readExif, camera, REFS } from './core.js';
-import { findShapes, inside, distinct } from './detect.js';
+import { measure, misfit, stance, calibrate, findRef, readExif, camera, crosses, REFS } from './core.js';
+import { findShapes, region as spread, inside, distinct } from './detect.js';
 import { guide } from './guide.js';
 import { text, LANGS, langOf } from './i18n.js';
 import { length, area, REGIONS, LENGTHS, regionOf } from './units.js';
@@ -10,7 +10,7 @@ const store = { get() { try { return JSON.parse(localStorage.getItem('zerotape')
 const saved = store.get(), cams = saved.cams || {}, prefer = navigator.languages || [navigator.language];
 let lang = LANGS[saved.lang] ? saved.lang : langOf(prefer), region = REGIONS[saved.region] ? saved.region : regionOf(prefer);
 let unit = LENGTHS.includes(saved.unit) ? saved.unit : REGIONS[region][0];
-let auto = true, shapes = null, drawn = [], rank = 0, spot = null;  // 자동 윤곽(사진 px), 미리 보여 줄 것, 같은 곳을 다시 누른 횟수
+let auto = true, shapes = null, drawn = [], rank = 0, spot = null, tried = false, found = false, missing = false;  // 자동 윤곽(사진 px), 미리 보여 줄 것, 같은 곳을 다시 누른 횟수, 카드를 저절로 찾아봤는지, 그렇게 찾은 카드인지, 못 찾았는지
 let photo = null, corners = null, points = [], picked = -1, result = null, last = ['tapRef', false];
 let from = null, fresh = false, tapped = null;  // 끌고 있는 자리, 방금 찍은 점인지, 윤곽 고르기에서 누른 자리
 let calm = 0;  // 이때까지의 터치는 무시한다. 급하게 두 번 눌러 다음 단계까지 눌리는 것을 막는다
@@ -25,9 +25,10 @@ const toMm = id => $(id).valueAsNumber * { mm: 1, cm: 10, m: 1000, in: 25.4 }[in
 function translate() {
   document.documentElement.lang = lang;
   document.querySelectorAll('[data-t]').forEach(e => e.textContent = t(e.dataset.t));
+  $('open').textContent = '🌐 ' + LANGS[lang]; $('open').setAttribute('aria-label', t('settings'));
   document.querySelectorAll('.u').forEach(e => e.textContent = `(${inputUnit()})`);
   view.setAttribute('aria-label', t('tapObj'));
-  const names = new Intl.DisplayNames(lang, { type: 'region' });
+  let names; try { names = new Intl.DisplayNames(lang, { type: 'region' }); } catch { names = { of: r => r }; }  // iOS 14.4 이하
   options($('lang'), Object.entries(LANGS), lang);
   options($('region'), Object.keys(REGIONS).map(r => [r, r === 'OTHER' ? t('other') : names.of(r)]), region);
   options($('unit'), LENGTHS.map(u => [u, u === 'ftin' ? 'ft + in' : u]), unit);
@@ -40,7 +41,11 @@ function changeUnit(u) {  // 이미 넣은 값은 실제 길이를 유지한다
   unit = u;
   for (const [id, mm] of keep) if (mm >= 0) $(id).value = +(mm / { mm: 1, cm: 10, m: 1000, in: 25.4 }[inputUnit()]).toFixed(4);
 }
-$('open').onclick = () => $('settings').showModal();
+const dlg = $('settings'), modal = !!dlg.showModal;
+$('open').onclick = () => modal ? dlg.showModal() : dlg.setAttribute('open', '');
+if (!modal) dlg.querySelector('form').onsubmit = e => { e.preventDefault(); dlg.removeAttribute('open'); };
+const opened = () => dlg.hasAttribute('open');
+const shut = () => modal ? dlg.close() : dlg.removeAttribute('open');
 $('lang').onchange = e => { lang = e.target.value; keep(); };
 $('region').onchange = e => { region = e.target.value; changeUnit(REGIONS[region][0]); keep(); };
 $('unit').onchange = e => { changeUnit(e.target.value); keep(); };
@@ -61,14 +66,27 @@ async function load(file) {
   const blob = new Blob([buf], { type: file.type }), url = URL.createObjectURL(blob);
   try {  // <img>는 1~2억 화소 사진을 브라우저가 줄여서 풀 수 있어 메모리가 적은 기기에서도 버틴다
     await show(url).catch(async e => show(await toJpeg(blob).catch(() => { throw e; })));
-    const { naturalWidth: w, naturalHeight: h } = img, k = Math.min(1, 4096 / Math.max(w, h));
+    // 3264px(800만 화소)면 카드 테두리를 픽셀보다 세밀하게 찾기에 넉넉하다. 더 크면 아이폰에서 메모리가 모자라 사진이 사라진다
+    const { naturalWidth: w, naturalHeight: h } = img, k = Math.min(1, 3264 / Math.max(w, h));
     src.width = Math.round(w * k); src.height = Math.round(h * k);
     if (!src.width || !src.height) throw Error('badPhoto');  // 크기가 없는 그림이나 실처럼 가는 그림
     g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, src.width, src.height);
-  } finally { URL.revokeObjectURL(url); }
-  return { src, g, cam: camera(readExif(buf), src.width, src.height, cams) };
+  } catch (err) { URL.revokeObjectURL(url); throw err; }
+  // 원본 그림(img)은 남겨 둔다: iOS 사파리는 다른 앱을 다녀오거나 메모리가 모자라면 화면에 붙지 않은 캔버스를 비우는데, 그때 다시 그린다
+  return { src, g, img, url, mark: g.getImageData(0, 0, 1, 1).data[3], cam: camera(readExif(buf), src.width, src.height, cams) };
 }
-const drop = p => { if (p) p.src.width = p.src.height = 0; };  // 큰 사진의 메모리를 바로 돌려준다
+const drop = p => { if (p) { p.small = null; p.src.width = p.src.height = 0; if (p.url) URL.revokeObjectURL(p.url); p.img.src = ''; } };  // 큰 사진의 메모리를 바로 돌려준다
+function ready(p) {  // 비워진 사진 캔버스를 원본 그림에서 다시 만든다
+  if (!p || !p.src.width) return p;
+  let lost;
+  try { lost = p.g.isContextLost?.() || (p.mark === 255 && p.g.getImageData(0, 0, 1, 1).data[3] !== 255); } catch { lost = true; }
+  if (lost) {
+    const c = document.createElement('canvas'), g = c.getContext('2d', { willReadFrequently: true });
+    c.width = p.src.width; c.height = p.src.height; g.imageSmoothingQuality = 'high'; g.drawImage(p.img, 0, 0, c.width, c.height);
+    p.src.width = p.src.height = 0; p.src = c; p.g = g;
+  }
+  return p;
+}
 const tiny = p => Math.max(p.src.width, p.src.height) < 2400;
 let turn = 0;  // 사진을 여는 사이 다른 사진을 고르거나 나가면 앞의 것은 버린다
 for (const id of ['shoot', 'pick', 'again']) $(id).onchange = async e => {
@@ -80,7 +98,7 @@ for (const id of ['shoot', 'pick', 'again']) $(id).onchange = async e => {
   let p;
   try { p = await load(file); } catch (err) { console.warn(String(err)); if (now === turn) say(err.message === 'badPhoto' ? 'badPhoto' : 'fail', true); return; }
   if (now !== turn) return drop(p);
-  photo = p; showCam(); reset(); window.scrollTo(0, 0);
+  photo = p; tried = missing = false; showCam(); reset(); window.scrollTo(0, 0);
   if (auto) search();
 };
 function close() {  // 앞 사진의 치수나 높이가 새 사진에 남지 않게 모두 비운다
@@ -91,20 +109,33 @@ function showCam() {
   $('cam').textContent = t({ saved: 'camSaved', mine: 'camMine', exif: 'camExif', zoom: 'camZoom', guess: 'camGuess' }[photo.cam.source])
     + (tiny(photo) ? ' ' + t('lowRes') : '');
 }
-function outlines({ src }) {  // 줄인 사진에서 찾아 원래 크기로 되돌린다
-  const { width: W, height: H } = src, k = Math.min(1, 1000 / Math.max(W, H)), c = document.createElement('canvas');
+function outlines(p) {  // 줄인 사진에서 찾아 원래 크기로 되돌린다
+  const { src } = ready(p), { width: W, height: H } = src, k = Math.min(1, 1000 / Math.max(W, H)), c = document.createElement('canvas');
   c.width = Math.floor(W * k); c.height = Math.floor(H * k);
   const g = c.getContext('2d', { willReadFrequently: true });
   g.imageSmoothingQuality = 'high'; g.drawImage(src, 0, 0, c.width, c.height);
-  return findShapes(g.getImageData(0, 0, c.width, c.height).data, c.width, c.height).map(s => s.map(([x, y]) => [(x + .5) * W / c.width - .5, (y + .5) * H / c.height - .5]));
+  const px = g.getImageData(0, 0, c.width, c.height).data, w = c.width, h = c.height;
+  c.width = c.height = 0;  // 아이폰은 캔버스 메모리 한도가 있어 쓴 캔버스는 바로 비운다
+  p.small = { px, w, h };  // 누른 곳의 색 영역을 찾을 때 다시 쓴다
+  return findShapes(px, w, h).map(s => s.map(([x, y]) => [(x + .5) * W / w - .5, (y + .5) * H / h - .5]));
 }
 function search() {  // 화면에 안내를 먼저 그린 뒤 찾는다. 찾는 동안 잠깐 멈춘다
   const now = photo;
   requestAnimationFrame(() => setTimeout(() => {
     if (photo !== now || shapes) return;
     try { shapes = outlines(now); } catch (err) { console.error(err); shapes = []; }
-    drawn = distinct(shapes); draw(); update();
+    drawn = distinct(shapes);
+    if (!corners && !tried) findCard();
+    draw(); update();
   }));
+}
+function findCard() {  // 사진 속 윤곽 가운데 기준(카드 등)의 비율·원근에 맞는 것을 골라 바로 기준으로 쓴다
+  tried = true;
+  let ref;
+  try { ref = refSize(); } catch { return; }
+  let best = null;
+  try { best = bestRef(photo, shapes, ref, 12, .01); } catch (err) { console.error(err); }
+  if (best) { corners = best; found = true; missing = false; } else missing = true;
 }
 function mode(on) {
   auto = on; $('auto').setAttribute('aria-pressed', on); $('dots').setAttribute('aria-pressed', !on);
@@ -115,7 +146,7 @@ function mode(on) {
 $('auto').onclick = () => mode(true);
 $('dots').onclick = () => mode(false);
 const grayOf = p => (x, y, w, h) => {
-  const d = p.g.getImageData(x, y, w, h).data, out = new Float32Array(w * h);
+  const d = ready(p).g.getImageData(x, y, w, h).data, out = new Float32Array(w * h);
   for (let i = 0; i < out.length; i++) out[i] = .299 * d[4 * i] + .587 * d[4 * i + 1] + .114 * d[4 * i + 2];
   return out;
 };
@@ -129,25 +160,33 @@ function bestRef(p, list, ref, most, limit) {
   } catch (err) { if (!text.en[err.message]) throw err; }
   return best && best[0];
 }
+function patch(p) {  // 누른 곳과 색이 이어진 영역에 맞춘 사각형(사진 px). 둥글거나 부푼 물건은 곧은 선보다 이쪽이 잘 맞는다
+  const s = photo.small, { width: W, height: H } = photo.src;
+  if (!s) return null;
+  try {
+    const q = spread(s.px, s.w, s.h, [(p[0] + .5) * s.w / W, (p[1] + .5) * s.h / H]);
+    return q && q.map(([x, y]) => [x * W / s.w - .5, y * H / s.h - .5]);
+  } catch (err) { console.error(err); return null; }
+}
 function choose(p) {  // 누른 곳을 둘러싼 윤곽을 고른다. 같은 곳을 다시 누르면 다음 후보
   if (!shapes) return;
-  const here = shapes.filter(s => inside(s, p));
+  const own = patch(p), here = (own ? [own] : []).concat(shapes.filter(s => inside(s, p)));
   if (!corners) {
     let ref;
     try { ref = refSize(); } catch (err) { return say(err.message, true); }
     const best = bestRef(photo, here, ref, 6, .01);
     calm = performance.now() + 400;
     if (best) { corners = best; draw(); return update(); }
-    return say('noShape', true);
+    return say(missing ? 'noRefFound' : 'noShape', true);
   }
   if (!here.length) return say('noShape', true);
   rank = spot && Math.hypot(p[0] - spot[0], p[1] - spot[1]) < 30 * scale() ? (rank + 1) % Math.min(here.length, 8) : 0;
   calm = performance.now() + 400;
   spot = p; points = here[rank].map(q => [...q]); picked = -1; draw(); update();
 }
-function reset() { from = tapped = null; $('loupe').hidden = true; corners = null; points = []; picked = -1; result = null; spot = null; zoom = { k: 1, x: 0, y: 0 }; askRef(); draw(); show(); }
+function reset() { from = tapped = null; found = false; $('loupe').hidden = true; corners = null; points = []; picked = -1; result = null; spot = null; zoom = { k: 1, x: 0, y: 0 }; askRef(); draw(); show(); }
 const small = () => $('ref').value === 'card';  // 화면에서 작게 보여 먼저 확대할 기준
-function askRef() { say(auto ? shapes ? 'pickRef' : 'finding' : small() && zoom.k === 1 && !points.length ? 'tapCard' : 'tapRef'); }
+function askRef() { say(auto ? shapes ? missing ? 'noRefFound' : 'pickRef' : 'finding' : small() && zoom.k === 1 && !points.length ? 'tapCard' : 'tapRef'); }
 
 const scale = () => photo.src.width / view.clientWidth / zoom.k;  // 화면 1px이 사진 몇 px인지
 const at = (x, y) => { const r = view.getBoundingClientRect(), s = scale(); return [zoom.x + (x - r.left) * s, zoom.y + (y - r.top) * s]; };
@@ -167,7 +206,7 @@ function draw() {
     ctx.strokeStyle = color; ctx.lineWidth = 2 * s; ctx.beginPath();
     list.forEach(p => ctx.lineTo(...p)); ctx.closePath(); ctx.stroke();
   };
-  ctx.drawImage(photo.src, 0, 0);
+  ctx.drawImage(ready(photo).src, 0, 0);
   if (auto && !points.length) for (const q of drawn) { path(q, '#0009'); ctx.setLineDash([6 * s, 4 * s]); path(q, '#35d6ff'); ctx.setLineDash([]); }
   if (corners) path(corners, '#00c853');
   path(points, '#ff3d2e');
@@ -180,7 +219,7 @@ function magnify([x, y], clientX) {
   l.hidden = false;
   l.style.left = clientX > innerWidth / 2 ? '8px' : 'auto'; l.style.right = clientX > innerWidth / 2 ? 'auto' : '8px';
   c.imageSmoothingEnabled = false; c.fillStyle = '#888'; c.fillRect(0, 0, 260, 260);
-  c.drawImage(photo.src, x - n / 2, y - n / 2, n, n, 0, 0, 260, 260);
+  c.drawImage(ready(photo).src, x - n / 2, y - n / 2, n, n, 0, 0, 260, 260);
   c.strokeStyle = '#ff3d2e'; c.lineWidth = 2; c.beginPath(); c.moveTo(130, 0); c.lineTo(130, 260); c.moveTo(0, 130); c.lineTo(260, 130); c.stroke();
 }
 
@@ -232,10 +271,11 @@ view.onpointerup = view.onpointercancel = e => {
   }
   if (!from) return;
   from = null; $('loupe').hidden = true;
+  if (!auto && points.length >= 4 && crosses(points)) { const p = points[picked]; points = ring(points); picked = points.indexOf(p); draw(); }  // 순서가 엇갈리게 찍은 점
   if (e.type === 'pointercancel' && fresh && points[picked]) { points.splice(picked, 1); picked = -1; draw(); return update(); }  // 전화나 화면 밀기로 끊긴 터치
   if (!corners && small() && zoom.k === 1 && points.length === 1) {  // 첫 터치는 카드 쪽으로 확대만 한다
     const p = points.pop(), r = view.getBoundingClientRect();
-    zoomTo(Math.max(photo.src.width, photo.src.height) / 1000, p, r.left + r.width / 2, r.top + r.height / 2);
+    zoomTo(Math.min(2, Math.max(photo.src.width, photo.src.height) / 1000), p, r.left + r.width / 2, r.top + r.height / 2);  // 너무 키우면 카드 모서리가 화면 밖으로 나간다
     calm = performance.now() + 400;
   }
   update();
@@ -252,6 +292,8 @@ $('undo').onclick = () => {
 };
 $('clear').onclick = () => { if (photo) reset(); };
 
+// 점들을 가운데를 둘러 도는 순서로. 오목한 모양도 가운데에서 다 보이면 맞는다
+const ring = ps => { const c = [0, 1].map(k => ps.reduce((s, p) => s + p[k], 0) / ps.length), a = p => Math.atan2(p[1] - c[1], p[0] - c[0]); return [...ps].sort((p, q) => a(p) - a(q)); };
 function refSize() {
   if ($('ref').value !== 'custom') return REFS[$('ref').value];
   const a = [toMm('cw'), toMm('ch')];
@@ -264,10 +306,11 @@ function update() {
     if (!photo) return;
     if (!corners) {
       if (points.length === 4) {
+        if (crosses(points)) points = ring(points);
         corners = findRef(grayOf(photo), points);
         points = []; picked = -1; zoom = { k: 1, x: 0, y: 0 }; calm = performance.now() + 400; draw(); say('tapObj');
       } else askRef();
-    } else if (points.length < 3) say(auto ? 'pickObj' : 'tapObj');
+    } else if (points.length < 3) say(auto ? found && !points.length ? 'refFound' : 'pickObj' : 'tapObj');
     else {
       const lift = toMm('lift') || 0;
       result = measure({ corners, points, ref: refSize(), cam: photo.cam, lift: Math.max(0, lift),
@@ -280,7 +323,11 @@ function update() {
     say(text.en[err.message] ? err.message : 'fail', true);
   } finally { show(); }
 }
-$('ref').onchange = () => { $('custom').hidden = $('ref').value !== 'custom'; update(); };
+$('ref').onchange = () => {
+  $('custom').hidden = $('ref').value !== 'custom';
+  if (found && photo && shapes) { corners = null; found = false; points = []; findCard(); draw(); }  // 저절로 고른 기준은 바뀐 기준으로 다시 찾는다
+  update();
+};
 $('cw').oninput = $('ch').oninput = $('lift').oninput = update;
 
 function summary() {
@@ -322,12 +369,12 @@ function page(id) { for (const s of ['home', 'check', 'work']) $(s).hidden = s !
 }
 // 안드로이드 앱(MainActivity)이 뒤로 가기 때 부른다. 돌아갈 화면이 없으면 false
 window.back = () => {
-  if ($('settings').open) { $('settings').close(); return true; }
+  if (opened()) { shut(); return true; }
   if (!$('home').hidden) return false;
   history.back(); return true;
 };
 onpopstate = () => {
-  if ($('settings').open) { $('settings').close(); history.pushState(1, ''); return; }  // 설정 창만 닫고 재던 화면은 그대로 둔다
+  if (opened()) { shut(); history.pushState(1, ''); return; }  // 설정 창만 닫고 재던 화면은 그대로 둔다
   turn++;
   if (photo && !$('check').hidden) { page('work'); draw(); } else { close(); page('home'); }
 };
@@ -363,5 +410,9 @@ $('test').onchange = async e => {
 };
 $('first').hidden = Object.keys(cams).length > 0;
 addEventListener('resize', draw);
+// 다른 앱(카메라, 사진, 메신저)을 다녀오면 사진을 다시 그린다
+document.addEventListener('visibilitychange', () => { if (!document.hidden) draw(); });
+addEventListener('pageshow', draw);
+view.addEventListener('contextrestored', draw);
 for (const type of ['error', 'unhandledrejection']) addEventListener(type, () => say('fail', true));  // 예상 못 한 오류도 조용히 멈추지 않고 알린다
 translate();

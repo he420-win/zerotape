@@ -96,11 +96,12 @@ export function findShapes(px, w, h, most = 500) {
   }));
   const support = (a, b) => {  // 변을 따라 실제 테두리가 이어지는 비율
     const L = Math.hypot(b[0] - a[0], b[1] - a[1]), nx = (a[1] - b[1]) / L, ny = (b[0] - a[0]) / L, n = Math.max(12, Math.round(L / 3)), want = Math.atan2(ny, nx);
+    const band = Math.min(5, Math.max(2, Math.round(L * .012)));  // 지갑·가방처럼 옆이 살짝 부푼 물건도 잡히게, 긴 변일수록 조금 넓게 본다
     let hit = 0, sum = 0;
     for (let k = 0; k < n; k++) {
       const f = .08 + .84 * k / (n - 1), x = a[0] + f * (b[0] - a[0]), y = a[1] + f * (b[1] - a[1]);
       let top = 0;
-      for (let o = -2; o <= 2; o++) {
+      for (let o = -band; o <= band; o++) {
         const i = Math.round(y + o * ny) * w + Math.round(x + o * nx);
         if (e.mag[i] > top && turn(e.dir[i], want) < .4) top = e.mag[i];
       }
@@ -162,4 +163,91 @@ export function distinct(shapes, most = 10) {
     if (out.length < most && !out.some(o => inside(o, middle(s)) || inside(s, middle(o)))) out.push(s);
   }
   return out;
+}
+
+/** 누른 자리와 색이 비슷하게 이어진 영역을 찾아 그 둘레에 맞는 사각형을 돌려준다. 무늬 없는 바탕에 놓인 지갑·상자처럼
+ *  테두리가 둥글거나 살짝 부풀어 곧은 선이 잘 안 잡히는 물건용. 못 찾으면 null. px: RGBA(긴 변 LONG 이하) */
+export function region(px, w, h, [sx, sy]) {
+  sx = Math.round(sx); sy = Math.round(sy);
+  if (sx < 2 || sy < 2 || sx >= w - 2 || sy >= h - 2) return null;
+  const n = w * h, Y = new Float32Array(n), U = new Float32Array(n), V = new Float32Array(n);
+  for (let i = 0; i < n; i++) {  // 밝기보다 색을 더 본다: 가죽의 번들거림이나 그늘은 같은 물건으로
+    const r = px[4 * i], g = px[4 * i + 1], b = px[4 * i + 2];
+    Y[i] = .299 * r + .587 * g + .114 * b; U[i] = b - Y[i]; V[i] = r - Y[i];
+  }
+  const r = Math.min(6, sx, sy, w - 1 - sx, h - 1 - sy);  // 누른 곳 둘레의 가운데 색: 번들거리는 한 점에 끌려가지 않게
+  const seed = [Y, U, V].map(c => { const v = []; for (let dy = -r; dy <= r; dy++) for (let dx = -r; dx <= r; dx++) v.push(c[(sy + dy) * w + sx + dx]); return v.sort((a, b) => a - b)[v.length >> 1]; });
+  const far = i => Math.hypot(.3 * (Y[i] - seed[0]), U[i] - seed[1], V[i] - seed[2]);
+  let best = null;
+  for (const limit of [22, 32, 44]) {  // 좁게부터: 바탕으로 새어 나가기 직전까지 넓힌다
+    const seen = new Uint8Array(n), stack = [sy * w + sx];
+    seen[stack[0]] = 1;
+    let count = 0, edge = 0;
+    const left = new Int32Array(h).fill(w), right = new Int32Array(h).fill(-1), top = new Int32Array(w).fill(h), bottom = new Int32Array(w).fill(-1);
+    while (stack.length) {
+      const i = stack.pop(), x = i % w, y = (i - x) / w;
+      count++;
+      if (x < left[y]) left[y] = x; if (x > right[y]) right[y] = x; if (y < top[x]) top[x] = y; if (y > bottom[x]) bottom[x] = y;
+      if (x === 0 || y === 0 || x === w - 1 || y === h - 1) edge++;
+      for (const j of [i - 1, i + 1, i - w, i + w]) {
+        if (j < 0 || j >= n || seen[j] || Math.abs((j % w) - x) > 1) continue;
+        seen[j] = 1;
+        if (far(j) < limit) stack.push(j);
+      }
+    }
+    if (edge > 0.02 * (w + h) || count > .6 * n) break;  // 바탕까지 번졌다
+    if (count > .004 * n) best = { left, right, top, bottom, count };
+  }
+  if (!best) return null;
+  const pts = [];
+  for (let y = 0; y < h; y++) if (best.right[y] >= 0) pts.push([best.left[y], y], [best.right[y] + 1, y]);
+  for (let x = 0; x < w; x++) if (best.bottom[x] >= 0) pts.push([x, best.top[x]], [x + 1, best.bottom[x] + 1]);
+  const hull = convex(pts);
+  if (hull.length < 4) return null;
+  // 둘레를 가장 작게 감싸는 직사각형의 방향에서, 그 대각선 쪽으로 가장 먼 둘레 점 넷을 모서리 후보로 한다(문서 스캐너와 같은 방식)
+  let rect = null;
+  hull.forEach((a, i) => {
+    const b = hull[(i + 1) % hull.length], t = Math.atan2(b[1] - a[1], b[0] - a[0]), c = Math.cos(t), s = Math.sin(t);
+    let u0 = Infinity, u1 = -Infinity, v0 = Infinity, v1 = -Infinity;
+    for (const p of hull) { const u = p[0] * c + p[1] * s, v = p[1] * c - p[0] * s; u0 = Math.min(u0, u); u1 = Math.max(u1, u); v0 = Math.min(v0, v); v1 = Math.max(v1, v); }
+    const area = (u1 - u0) * (v1 - v0);
+    if (!rect || area < rect.area) rect = { area, c, s, u0, u1, v0, v1 };
+  });
+  const { c, s, u0, u1, v0, v1 } = rect, q = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([su, sv]) => {
+    let top = -Infinity, at = null;
+    for (const p of hull) { const u = ((p[0] * c + p[1] * s) - (u0 + u1) / 2) / (u1 - u0), v = ((p[1] * c - p[0] * s) - (v0 + v1) / 2) / (v1 - v0), k = su * u + sv * v; if (k > top) { top = k; at = p; } }
+    return at;
+  });
+  // 네 변마다 가까운 둘레 점으로 직선을 다시 맞춰 만나는 점을 모서리로 한다(둥근 모서리는 바깥 꼭짓점으로)
+  const mid = [0, 1].map(k => q.reduce((s, p) => s + p[k], 0) / 4), lines = q.map((a, i) => {
+    const b = q[(i + 1) % 4], L = Math.hypot(b[0] - a[0], b[1] - a[1]), d = [(b[0] - a[0]) / L, (b[1] - a[1]) / L];
+    const near = pts.filter(p => { const u = (p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1], v = (p[0] - a[0]) * d[1] - (p[1] - a[1]) * d[0]; return u > .2 * L && u < .8 * L && Math.abs(v) < Math.max(3, .1 * L); });
+    if (near.length < 6) return [a, d];
+    const c = [0, 1].map(k => near.reduce((s, p) => s + p[k], 0) / near.length);
+    let xx = 0, xy = 0, yy = 0;
+    for (const p of near) { const x = p[0] - c[0], y = p[1] - c[1]; xx += x * x; xy += x * y; yy += y * y; }
+    const t = Math.atan2(2 * xy, xx - yy) / 2, e = [Math.cos(t), Math.sin(t)];
+    // 옆이 부푼 물건은 줄자를 대듯 가장 바깥에 닿는 선으로: 같은 방향으로 바깥쪽 둘레 점까지 민다
+    let o = [-e[1], e[0]];
+    if ((mid[0] - c[0]) * o[0] + (mid[1] - c[1]) * o[1] > 0) o = [-o[0], -o[1]];
+    const push = Math.max(0, ...pts.filter(p => { const u = (p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]; return u > .1 * L && u < .9 * L; })
+      .map(p => (p[0] - c[0]) * o[0] + (p[1] - c[1]) * o[1]).filter(v => v < .1 * L));
+    return [[c[0] + push * o[0], c[1] + push * o[1]], e];
+  });
+  const out = lines.map((l, i) => {
+    const [p, d] = lines[(i + 3) % 4], [r, e] = l, k = d[0] * e[1] - d[1] * e[0];
+    if (Math.abs(k) < 1e-6) return null;
+    const s = ((r[0] - p[0]) * e[1] - (r[1] - p[1]) * e[0]) / k;
+    return [p[0] + s * d[0], p[1] + s * d[1]];
+  });
+  if (out.some(p => !p || p[0] < -.05 * w || p[1] < -.05 * h || p[0] > 1.05 * w || p[1] > 1.05 * h)) return q;
+  return out;
+}
+
+function convex(pts) {  // 볼록 껍질(반시계)
+  const p = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]), turn = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+  const lo = [], hi = [];
+  for (const q of p) { while (lo.length > 1 && turn(lo[lo.length - 2], lo[lo.length - 1], q) <= 0) lo.pop(); lo.push(q); }
+  for (const q of p.reverse()) { while (hi.length > 1 && turn(hi[hi.length - 2], hi[hi.length - 1], q) <= 0) hi.pop(); hi.push(q); }
+  return lo.slice(0, -1).concat(hi.slice(0, -1));
 }
