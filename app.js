@@ -12,6 +12,8 @@ let lang = LANGS[saved.lang] ? saved.lang : langOf(prefer), region = REGIONS[sav
 let unit = LENGTHS.includes(saved.unit) ? saved.unit : REGIONS[region][0];
 let auto = true, shapes = null, drawn = [], rank = 0, spot = null;  // 자동 윤곽(사진 px), 미리 보여 줄 것, 같은 곳을 다시 누른 횟수
 let photo = null, corners = null, points = [], picked = -1, result = null, last = ['tapRef', false];
+let from = null, fresh = false, tapped = null;  // 끌고 있는 자리, 방금 찍은 점인지, 윤곽 고르기에서 누른 자리
+let calm = 0;  // 이때까지의 터치는 무시한다. 급하게 두 번 눌러 다음 단계까지 눌리는 것을 막는다
 let zoom = { k: 1, x: 0, y: 0 };  // 보이는 부분의 왼쪽 위(사진 px)와 배율
 
 const t = k => text[lang][k];
@@ -29,7 +31,8 @@ function translate() {
   options($('lang'), Object.entries(LANGS), lang);
   options($('region'), Object.keys(REGIONS).map(r => [r, r === 'OTHER' ? t('other') : names.of(r)]), region);
   options($('unit'), LENGTHS.map(u => [u, u === 'ftin' ? 'ft + in' : u]), unit);
-  if (photo) { say(...last); showCam(); show(); }
+  say(...last);
+  if (photo) { showCam(); show(); }
   if (!$('check').hidden) step();
 }
 function changeUnit(u) {  // 이미 넣은 값은 실제 길이를 유지한다
@@ -60,24 +63,30 @@ async function load(file) {
     await show(url).catch(async e => show(await toJpeg(blob).catch(() => { throw e; })));
     const { naturalWidth: w, naturalHeight: h } = img, k = Math.min(1, 4096 / Math.max(w, h));
     src.width = Math.round(w * k); src.height = Math.round(h * k);
+    if (!src.width || !src.height) throw Error('badPhoto');  // 크기가 없는 그림이나 실처럼 가는 그림
     g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, src.width, src.height);
   } finally { URL.revokeObjectURL(url); }
   return { src, g, cam: camera(readExif(buf), src.width, src.height, cams) };
 }
 const drop = p => { if (p) p.src.width = p.src.height = 0; };  // 큰 사진의 메모리를 바로 돌려준다
 const tiny = p => Math.max(p.src.width, p.src.height) < 2400;
+let turn = 0;  // 사진을 여는 사이 다른 사진을 고르거나 나가면 앞의 것은 버린다
 for (const id of ['shoot', 'pick', 'again']) $(id).onchange = async e => {
   const file = e.target.files[0];
   e.target.value = '';
   if (!file) return;
-  $('home').hidden = true; $('work').hidden = false;
-  drop(photo); photo = null;
-  try { photo = await load(file); } catch (err) { console.warn(String(err)); view.width = view.height = 0; view.style.width = ''; $('cam').textContent = ''; reset(); return say(err.message === 'badPhoto' ? 'badPhoto' : 'fail', true); }
-  zoom = { k: 1, x: 0, y: 0 };
-  showCam(); shapes = null; $('lift').value = 0;  // 앞 사진의 높이가 남아 치수가 틀리지 않게
-  reset(); window.scrollTo(0, 0);
+  const now = ++turn;
+  close(); page('work');
+  let p;
+  try { p = await load(file); } catch (err) { console.warn(String(err)); if (now === turn) say(err.message === 'badPhoto' ? 'badPhoto' : 'fail', true); return; }
+  if (now !== turn) return drop(p);
+  photo = p; showCam(); reset(); window.scrollTo(0, 0);
   if (auto) search();
 };
+function close() {  // 앞 사진의 치수나 높이가 새 사진에 남지 않게 모두 비운다
+  drop(photo); photo = shapes = null; $('lift').value = 0;
+  view.width = view.height = 0; view.style.width = ''; $('cam').textContent = ''; reset();
+}
 function showCam() {
   $('cam').textContent = t({ saved: 'camSaved', mine: 'camMine', exif: 'camExif', zoom: 'camZoom', guess: 'camGuess' }[photo.cam.source])
     + (tiny(photo) ? ' ' + t('lowRes') : '');
@@ -127,14 +136,16 @@ function choose(p) {  // 누른 곳을 둘러싼 윤곽을 고른다. 같은 곳
     let ref;
     try { ref = refSize(); } catch (err) { return say(err.message, true); }
     const best = bestRef(photo, here, ref, 6, .01);
+    calm = performance.now() + 400;
     if (best) { corners = best; draw(); return update(); }
     return say('noShape', true);
   }
   if (!here.length) return say('noShape', true);
   rank = spot && Math.hypot(p[0] - spot[0], p[1] - spot[1]) < 30 * scale() ? (rank + 1) % Math.min(here.length, 8) : 0;
+  calm = performance.now() + 400;
   spot = p; points = here[rank].map(q => [...q]); picked = -1; draw(); update();
 }
-function reset() { corners = null; points = []; picked = -1; result = null; spot = null; zoom = { k: 1, x: 0, y: 0 }; askRef(); draw(); show(); }
+function reset() { from = tapped = null; $('loupe').hidden = true; corners = null; points = []; picked = -1; result = null; spot = null; zoom = { k: 1, x: 0, y: 0 }; askRef(); draw(); show(); }
 const small = () => $('ref').value === 'card';  // 화면에서 작게 보여 먼저 확대할 기준
 function askRef() { say(auto ? shapes ? 'pickRef' : 'finding' : small() && zoom.k === 1 && !points.length ? 'tapCard' : 'tapRef'); }
 
@@ -173,10 +184,10 @@ function magnify([x, y], clientX) {
   c.strokeStyle = '#ff3d2e'; c.lineWidth = 2; c.beginPath(); c.moveTo(130, 0); c.lineTo(130, 260); c.moveTo(0, 130); c.lineTo(260, 130); c.stroke();
 }
 
-let from = null, fresh = false, tapped = null;
 const fingers = new Map();
 view.onpointerdown = e => {
-  if (!photo) return;
+  if (e.isPrimary) { fingers.clear(); from = tapped = null; }  // 손을 뗀 신호를 못 받은 손가락이 남아 있지 않게
+  if (!photo || e.timeStamp < calm || !e.isPrimary && !fingers.size) return;
   fingers.set(e.pointerId, [e.clientX, e.clientY]);
   view.setPointerCapture(e.pointerId);
   if (fingers.size > 1) {  // 두 손가락이면 방금 찍힌 점을 취소하고 확대로 바꾼다
@@ -196,7 +207,7 @@ view.onpointerdown = e => {
   draw(); magnify(points[picked], e.clientX);
 };
 view.onpointermove = e => {
-  if (!fingers.has(e.pointerId)) return;
+  if (!photo || !fingers.has(e.pointerId)) return;
   if (fingers.size === 2) {
     const [a, b] = fingers.values(), mid = (p, q) => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2], gap = (p, q) => Math.hypot(p[0] - q[0], p[1] - q[1]);
     const hold = at(...mid(a, b)), before = gap(a, b);
@@ -206,7 +217,7 @@ view.onpointermove = e => {
     return;
   }
   fingers.set(e.pointerId, [e.clientX, e.clientY]);
-  if (!from) return;
+  if (!from || !points[picked]) return;  // 끄는 중에 다른 손가락으로 지운 점
   const d = [e.clientX - from[0], e.clientY - from[1]], g = scale() * (Math.hypot(...d) < 3 ? .2 : 1);  // 천천히 끌면 세밀하게
   points[picked] = [points[picked][0] + d[0] * g, points[picked][1] + d[1] * g];
   from = [e.clientX, e.clientY]; draw(); magnify(points[picked], e.clientX);
@@ -221,9 +232,11 @@ view.onpointerup = view.onpointercancel = e => {
   }
   if (!from) return;
   from = null; $('loupe').hidden = true;
+  if (e.type === 'pointercancel' && fresh && points[picked]) { points.splice(picked, 1); picked = -1; draw(); return update(); }  // 전화나 화면 밀기로 끊긴 터치
   if (!corners && small() && zoom.k === 1 && points.length === 1) {  // 첫 터치는 카드 쪽으로 확대만 한다
     const p = points.pop(), r = view.getBoundingClientRect();
     zoomTo(Math.max(photo.src.width, photo.src.height) / 1000, p, r.left + r.width / 2, r.top + r.height / 2);
+    calm = performance.now() + 400;
   }
   update();
 };
@@ -252,7 +265,7 @@ function update() {
     if (!corners) {
       if (points.length === 4) {
         corners = findRef(grayOf(photo), points);
-        points = []; picked = -1; zoom = { k: 1, x: 0, y: 0 }; draw(); say('tapObj');
+        points = []; picked = -1; zoom = { k: 1, x: 0, y: 0 }; calm = performance.now() + 400; draw(); say('tapObj');
       } else askRef();
     } else if (points.length < 3) say(auto ? 'pickObj' : 'tapObj');
     else {
@@ -287,8 +300,10 @@ function show() {
 }
 $('share').onclick = async () => {
   const r = summary(), msg = [r.box || r.sides.map(s => s[0]).join(', '), `${t('area')} ${r.area}`, 'Zerotape'].join('\n');
-  try { if (navigator.share) await navigator.share({ text: msg }); else await navigator.clipboard.writeText(msg); }
-  catch (e) { if (e.name !== 'AbortError') say('fail', true); }
+  try {
+    if (window.Capacitor?.getPlatform?.() === 'android') await window.Capacitor.nativePromise('Photo', 'share', { text: msg });  // 안드로이드 웹 화면에는 공유 기능이 없다
+    else if (navigator.share) await navigator.share({ text: msg }); else await navigator.clipboard.writeText(msg);
+  } catch (e) { if (!['AbortError', 'InvalidStateError'].includes(e.name)) say('fail', true); }
 };
 
 // 카메라 확인: 그림대로 카드를 세 방향에서 찍으면 이 휴대폰의 렌즈 값을 구해 저장한다
@@ -302,22 +317,37 @@ function step() {
   $('guide').innerHTML = done ? '' : guide(side, inputUnit() === 'in' ? '12 in' : '30 cm');
   $('snap').hidden = $('tip').hidden = done; $('check').classList.toggle('split', !done);
 }
-function page(id) { for (const s of ['home', 'check', 'work']) $(s).hidden = s !== id; $('setup').hidden = id === 'check'; scrollTo(0, 0); }
+function page(id) { for (const s of ['home', 'check', 'work']) $(s).hidden = s !== id; $('setup').hidden = id === 'check'; scrollTo(0, 0);
+  if (id !== 'home' && !history.state) history.pushState(1, '');  // 뒤로 가기를 누르면 앱이 꺼지는 대신 앞 화면으로
+}
+// 안드로이드 앱(MainActivity)이 뒤로 가기 때 부른다. 돌아갈 화면이 없으면 false
+window.back = () => {
+  if ($('settings').open) { $('settings').close(); return true; }
+  if (!$('home').hidden) return false;
+  history.back(); return true;
+};
+onpopstate = () => {
+  if ($('settings').open) { $('settings').close(); history.pushState(1, ''); return; }  // 설정 창만 닫고 재던 화면은 그대로 둔다
+  turn++;
+  if (photo && !$('check').hidden) { page('work'); draw(); } else { close(); page('home'); }
+};
 function begin() { shots = []; testCam = note = null; page('check'); step(); }
 $('first').querySelector('button').onclick = $('recheck').onclick = begin;
-$('leave').onclick = () => { page(photo ? 'work' : 'home'); draw(); };
+$('leave').onclick = () => history.back();
 $('test').onchange = async e => {
   const file = e.target.files[0];
   e.target.value = '';
   if (!file) return;
+  const now = ++turn;
+  let p;
   $('test').disabled = true; $('checksay').textContent = t('finding'); $('checksay').classList.remove('bad');
   await new Promise(r => requestAnimationFrame(() => setTimeout(r)));  // 안내를 먼저 그린다
   try {
-    const p = await load(file).catch(err => { console.warn(String(err)); throw Error(err.message === 'badPhoto' ? 'badPhoto' : 'fail'); });
+    p = await load(file).catch(err => { console.warn(String(err)); throw Error(err.message === 'badPhoto' ? 'badPhoto' : 'fail'); });
+    if (now !== turn) return;
     if (tiny(p)) throw Error('lowRes');
     if (p.cam.source === 'zoom' || testCam && testCam.key !== p.cam.key) { shots = []; testCam = null; throw Error('mixLens'); }
     const c = bestRef(p, outlines(p), REFS.card, 12, .02);
-    drop(p);
     if (!c) throw Error('noCard');
     const { tilt, long } = stance(c, REFS.card, p.cam);
     if (tilt < 30 || tilt > 60) throw Error('badAngle');
@@ -329,8 +359,9 @@ $('test').onchange = async e => {
       $('first').hidden = true; store.set({ lang, region, unit, cams });
     }
   } catch (err) { if (!text.en[err.message]) console.error(err); note = [text.en[err.message] ? err.message : 'fail', true]; }
-  $('test').disabled = false; step();
+  finally { drop(p); $('test').disabled = false; if (now === turn) step(); }
 };
 $('first').hidden = Object.keys(cams).length > 0;
 addEventListener('resize', draw);
+for (const type of ['error', 'unhandledrejection']) addEventListener(type, () => say('fail', true));  // 예상 못 한 오류도 조용히 멈추지 않고 알린다
 translate();
