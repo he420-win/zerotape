@@ -44,26 +44,33 @@ $('unit').onchange = e => { changeUnit(e.target.value); keep(); };
 function keep() { store.set({ lang, region, unit, cams }); translate(); }
 
 async function load(file) {
-  const bmp = await createImageBitmap(file), k = Math.min(1, 4096 / Math.max(bmp.width, bmp.height)), src = document.createElement('canvas');
-  src.width = Math.round(bmp.width * k); src.height = Math.round(bmp.height * k);
-  const g = src.getContext('2d', { willReadFrequently: true });
-  g.drawImage(bmp, 0, 0, src.width, src.height); bmp.close();
-  return { src, g, cam: camera(readExif(await file.slice(0, 262144).arrayBuffer()), src.width, src.height, cams) };
+  // 안드로이드 태블릿에서 갤러리 사진 읽기가 한 번 실패한 적이 있어, 한 번에 다 읽고 실패하면 잠시 뒤 다시 읽는다
+  const read = () => file.arrayBuffer(), buf = await read().catch(() => new Promise(r => setTimeout(r, 500)).then(read));
+  const img = new Image(), src = document.createElement('canvas'), g = src.getContext('2d', { willReadFrequently: true });
+  try {  // <img>는 1~2억 화소 사진을 브라우저가 줄여서 풀 수 있어 메모리가 적은 기기에서도 버틴다
+    await new Promise((ok, no) => { img.onload = ok; img.onerror = () => no(Error('badPhoto')); img.src = URL.createObjectURL(new Blob([buf], { type: file.type })); });
+    const { naturalWidth: w, naturalHeight: h } = img, k = Math.min(1, 4096 / Math.max(w, h));
+    src.width = Math.round(w * k); src.height = Math.round(h * k);
+    g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, src.width, src.height);
+  } finally { URL.revokeObjectURL(img.src); }
+  return { src, g, cam: camera(readExif(buf), src.width, src.height, cams) };
 }
+const drop = p => { if (p) p.src.width = p.src.height = 0; };  // 큰 사진의 메모리를 바로 돌려준다
 const tiny = p => Math.max(p.src.width, p.src.height) < 2400;
 for (const id of ['shoot', 'pick', 'again']) $(id).onchange = async e => {
   const file = e.target.files[0];
   e.target.value = '';
   if (!file) return;
   $('home').hidden = true; $('work').hidden = false;
-  try { photo = await load(file); } catch (err) { console.warn(err); photo = null; view.width = view.height = 0; view.style.width = ''; $('cam').textContent = ''; reset(); return say('badPhoto', true); }
+  drop(photo); photo = null;
+  try { photo = await load(file); } catch (err) { console.warn(String(err)); view.width = view.height = 0; view.style.width = ''; $('cam').textContent = ''; reset(); return say(err.message === 'badPhoto' ? 'badPhoto' : 'fail', true); }
   zoom = { k: 1, x: 0, y: 0 };
   showCam(); shapes = null; $('lift').value = 0;  // 앞 사진의 높이가 남아 치수가 틀리지 않게
   reset(); window.scrollTo(0, 0);
   if (auto) search();
 };
 function showCam() {
-  $('cam').textContent = t({ saved: 'camSaved', mine: 'camMine', exif: 'camExif', guess: 'camGuess' }[photo.cam.source])
+  $('cam').textContent = t({ saved: 'camSaved', mine: 'camMine', exif: 'camExif', zoom: 'camZoom', guess: 'camGuess' }[photo.cam.source])
     + (tiny(photo) ? ' ' + t('lowRes') : '');
 }
 function outlines({ src }) {  // 줄인 사진에서 찾아 원래 크기로 되돌린다
@@ -132,7 +139,7 @@ function zoomTo(k, [px, py], x, y) {  // 사진의 점 p가 화면의 (x, y)에 
 }
 function draw() {
   if (!photo || $('work').hidden) return;
-  const { width: W, height: H } = photo.src, css = Math.min($('work').clientWidth, innerHeight * .68 * W / H), dpr = Math.min(devicePixelRatio || 1, 3);
+  const { width: W, height: H } = photo.src, stage = $('stage'), css = Math.min(stage.clientWidth, parseFloat(getComputedStyle(stage).maxHeight) * W / H), dpr = Math.min(devicePixelRatio || 1, 3);
   view.style.width = css + 'px'; view.width = Math.round(css * dpr); view.height = Math.round(css * dpr * H / W);
   const s = scale(), f = view.width / W * zoom.k;
   ctx.setTransform(f, 0, 0, f, -zoom.x * f, -zoom.y * f);
@@ -284,7 +291,7 @@ function step() {
   $('checksay').textContent = done ? t('checkDone') : [note && t(note[0]), t(key)].filter(Boolean).join(' ');
   $('checksay').classList.toggle('bad', !!note?.[1]);
   $('guide').innerHTML = done ? '' : guide(side, inputUnit() === 'in' ? '12 in' : '30 cm');
-  $('snap').hidden = $('tip').hidden = done;
+  $('snap').hidden = $('tip').hidden = done; $('check').classList.toggle('split', !done);
 }
 function page(id) { for (const s of ['home', 'check', 'work']) $(s).hidden = s !== id; $('setup').hidden = id === 'check'; scrollTo(0, 0); }
 function begin() { shots = []; testCam = note = null; page('check'); step(); }
@@ -297,10 +304,11 @@ $('test').onchange = async e => {
   $('test').disabled = true; $('checksay').textContent = t('finding'); $('checksay').classList.remove('bad');
   await new Promise(r => requestAnimationFrame(() => setTimeout(r)));  // 안내를 먼저 그린다
   try {
-    const p = await load(file).catch(err => { console.warn(err); throw Error('badPhoto'); });
+    const p = await load(file).catch(err => { console.warn(String(err)); throw Error(err.message === 'badPhoto' ? 'badPhoto' : 'fail'); });
     if (tiny(p)) throw Error('lowRes');
-    if (testCam && testCam.key !== p.cam.key) { shots = []; testCam = null; throw Error('mixLens'); }
+    if (p.cam.source === 'zoom' || testCam && testCam.key !== p.cam.key) { shots = []; testCam = null; throw Error('mixLens'); }
     const c = bestRef(p, outlines(p), REFS.card, 12, .02);
+    drop(p);
     if (!c) throw Error('noCard');
     const { tilt, long } = stance(c, REFS.card, p.cam);
     if (tilt < 30 || tilt > 60) throw Error('badAngle');

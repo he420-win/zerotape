@@ -138,9 +138,9 @@ export function stance(corners, [w, h], cam) {
   return { tilt: Math.atan2(Math.hypot(x, y), z) * 180 / Math.PI, long: turned ? y > x : x > y };
 }
 
-/** 카드를 여러 방향에서 찍은 모서리들로 렌즈를 구한다. f는 사진 긴 쪽에 대한 비율, err는 그 오차 비율 */
+/** 카드를 여러 방향에서 찍은 모서리들로 렌즈를 구한다. f는 센서 긴 쪽에 대한 비율, err는 그 오차 비율 */
 export function calibrate(shots, ref, cam) {
-  const long = 2 * Math.max(cam.cx, cam.cy) + 1;
+  const long = sensor(2 * cam.cx + 1, 2 * cam.cy + 1);
   const sse = f => shots.reduce((s, c) => s + 2 * (misfit(c, ref, { ...cam, f: f * long, k1: 0, k2: 0 }) * len(sub(c[1], c[0]))) ** 2, 0);
   let f = 0, low = Infinity;
   for (const step of [.02, .002, .0002]) {
@@ -241,7 +241,7 @@ function blur(src, w, h) {
   return pass(pass(src, 1, w, h, w), w, h, w, 1);
 }
 
-/** JPEG의 촬영 정보에서 기종과 35mm 환산 초점거리를 읽는다. 없으면 {}. */
+/** JPEG의 촬영 정보에서 기종, 35mm 환산 초점거리, 디지털 확대 배율을 읽는다. 없으면 {}. */
 export function readExif(buf) {
   const d = new DataView(buf), out = {};
   try {
@@ -259,6 +259,7 @@ export function readExif(buf) {
         const e = o + 2 + i * 12, tag = u16(e), count = u32(e + 4);
         if (tag === 0x110) out.model = text(count > 4 ? u32(e + 8) : e + 8, count);
         if (tag === 0xA405) out.f35 = u16(e + 8);
+        if (tag === 0xA404) { const o = u32(e + 8), z = u32(o) / u32(o + 4); if (z > 0 && z < 1000) out.zoom = z; }
         if (tag === 0x8769) read(u32(e + 8));
       }
     };
@@ -267,15 +268,19 @@ export function readExif(buf) {
   return out;
 }
 
-// 기준판으로 정밀하게 등록한 카메라. f는 사진 긴 쪽 길이에 대한 비율
+// 기준판으로 정밀하게 등록한 카메라. f는 센서 긴 쪽 길이에 대한 비율
 export const CAMERAS = { 'Galaxy Z Fold6|23': { f: 0.67561, k1: 0.0813, k2: -0.3225, err: 0.004 } };
 
-/** 사진 정보로 카메라를 정한다. mine: 사용자가 확인해 저장한 렌즈들. source: 'saved'(등록됨) | 'mine'(확인함) | 'exif'(촬영 정보로 추정) | 'guess'(모름) */
-export function camera({ model, f35 }, w, h, mine = {}) {
-  const long = Math.max(w, h), short = Math.min(w, h), key = model || f35 ? `${model}|${f35}` : `${long}x${short}`, mid = { cx: (w - 1) / 2, cy: (h - 1) / 2, key };
+// 4:3 센서의 긴 쪽(px). 16:9는 위아래를, 정사각형은 양옆을 자른 것으로 본다
+const sensor = (w, h) => Math.max(w, h, Math.min(w, h) * 4 / 3);
+
+/** 사진 정보로 카메라를 정한다. mine: 사용자가 확인해 저장한 렌즈들. source: 'saved'(등록됨) | 'mine'(확인함) | 'exif'(촬영 정보로 추정) | 'zoom'(확대해서 찍음) | 'guess'(모름) */
+export function camera({ model, f35, zoom = 1 }, w, h, mine = {}) {
+  const long = Math.max(w, h), short = Math.min(w, h), full = sensor(w, h), key = model || f35 ? `${model}|${f35}` : `${long}x${short}`, mid = { cx: (w - 1) / 2, cy: (h - 1) / 2, key };
+  const plain = (f35 || 26) / 43.267 * 1.25 * full;  // 35mm 환산값은 대각선 기준이고, 4:3의 대각선은 긴 쪽의 1.25배다
+  // 확대한 만큼 환산값을 바꾸는 기종도 있고 그대로 두는 기종도 있어(애플은 바꾼다) 그 중간으로 보고 오차를 넓힌다
+  if (zoom > 1.05 && !/^(iPhone|iPad)/.test(model)) return { ...mid, k1: 0, k2: 0, f: plain * Math.sqrt(zoom), err: Math.min(.3, .1 + Math.log(zoom) / 2), source: 'zoom' };
   const known = CAMERAS[key] || mine[key];
-  if (known) return { ...mid, ...known, f: known.f * long, source: CAMERAS[key] ? 'saved' : 'mine' };
-  // 35mm 환산값은 대각선 기준이다. 4:3보다 긴 사진은 4:3 센서의 위아래를 자른 것으로 본다
-  const diagonal = Math.hypot(long, Math.max(short, long * 3 / 4));
-  return { ...mid, k1: 0, k2: 0, f: (f35 || 26) / 43.267 * diagonal, err: f35 ? 0.025 : 0.1, source: f35 ? 'exif' : 'guess' };
+  if (known) return { ...mid, ...known, f: known.f * full, source: CAMERAS[key] ? 'saved' : 'mine' };
+  return { ...mid, k1: 0, k2: 0, f: plain, err: f35 ? 0.025 : 0.1, source: f35 ? 'exif' : 'guess' };
 }
