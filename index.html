@@ -10,6 +10,9 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Zerotape">
 <link rel="stylesheet" href="style.css">
+<script>/* 화면 언어를 글이 그려지기 전에 정해 둔다. 늦게 정하면 사파리가 영어 페이지로 보고 번역을 권할 수 있다 */
+try { const s = JSON.parse(localStorage.getItem('zerotape') || '{}').lang, ok = ['en', 'ko', 'ja', 'es', 'fr', 'pt', 'vi'];
+  document.documentElement.lang = ok.includes(s) ? s : (navigator.languages || [navigator.language]).map(l => String(l).split('-')[0]).find(l => ok.includes(l)) || 'en'; } catch (e) {}</script>
 </head>
 <body>
 <header><strong>Zerotape</strong><button id="open" data-t="settings"></button></header>

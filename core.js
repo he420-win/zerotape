@@ -182,10 +182,10 @@ export function measure({ corners, points, ref, cam, lift = 0, click = CLICK }) 
 }
 
 /** 대충 찍은 네 점 근처의 테두리를 찾아 직선끼리 만나는 점을 돌려준다. gray(x0, y0, w, h)는 흑백 조각을 준다. */
-export function findRef(gray, rough) {
+export function findRef(gray, rough, wide = 0) {  // wide: 처음 찾는 폭(변 길이 비율). 둥근 모서리 위를 누르면 변이 멀어 넓게 찾는다
   if (rough.length !== 4 || crosses(rough)) throw Error('badCorners');
   let q = rough;
-  for (const ratio of [0.035, 0.02]) {
+  for (const ratio of wide > 0.035 ? [wide, 0.035, 0.02] : [0.035, 0.02]) {
     const next = i => q[(i + 1) % 4], L = q.map((p, i) => len(sub(next(i), p)));
     if (Math.min(...L) < 40) throw Error('refSmall');
     const reach = Math.max(4, ratio * Math.max(...L)), m = Math.ceil(reach) + 4;

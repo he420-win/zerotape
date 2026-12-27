@@ -221,7 +221,7 @@ export function region(px, w, h, [sx, sy]) {
   // 네 변마다 가까운 둘레 점으로 직선을 다시 맞춰 만나는 점을 모서리로 한다(둥근 모서리는 바깥 꼭짓점으로)
   const mid = [0, 1].map(k => q.reduce((s, p) => s + p[k], 0) / 4), lines = q.map((a, i) => {
     const b = q[(i + 1) % 4], L = Math.hypot(b[0] - a[0], b[1] - a[1]), d = [(b[0] - a[0]) / L, (b[1] - a[1]) / L];
-    const near = pts.filter(p => { const u = (p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1], v = (p[0] - a[0]) * d[1] - (p[1] - a[1]) * d[0]; return u > .2 * L && u < .8 * L && Math.abs(v) < Math.max(3, .1 * L); });
+    const near = pts.filter(p => { const u = (p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1], v = (p[0] - a[0]) * d[1] - (p[1] - a[1]) * d[0]; return u > .2 * L && u < .8 * L && Math.abs(v) < Math.max(3, .25 * L); });
     if (near.length < 6) return [a, d];
     const c = [0, 1].map(k => near.reduce((s, p) => s + p[k], 0) / near.length);
     let xx = 0, xy = 0, yy = 0;
