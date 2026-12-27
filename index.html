@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Zerotape</title>
+<link rel="icon" href="icon.png">
+<link rel="apple-touch-icon" href="icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Zerotape">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header><strong>Zerotape</strong><button id="open" data-t="settings"></button></header>
+<main>
+  <section id="home">
+    <h1 data-t="tag"></h1>
+    <div class="go">
+      <label class="primary"><span data-t="take"></span><input type="file" id="shoot" accept="image/*" capture="environment"></label>
+      <label class="second"><span data-t="pick"></span><input type="file" id="pick" accept="image/*"></label>
+    </div>
+    <div id="first">
+      <h2 data-t="check"></h2><p class="quiet" data-t="checkWhy"></p>
+      <button data-t="start"></button>
+    </div>
+    <ol><li data-t="step1"></li><li data-t="step2"></li><li data-t="step3"></li></ol>
+  </section>
+
+  <section id="check" hidden>
+    <h2><span data-t="check"></span> <span id="count"></span></h2>
+    <p id="checksay" role="status"></p>
+    <div id="guide" class="guide"></div>
+    <p class="quiet" id="tip" data-t="checkTip"></p>
+    <div class="go">
+      <label class="primary" id="snap"><span data-t="take"></span><input type="file" id="test" accept="image/*" capture="environment"></label>
+      <button id="leave" data-t="close"></button>
+    </div>
+  </section>
+
+  <section id="work" hidden>
+    <div class="row" role="group">
+      <button id="auto" data-t="auto" aria-pressed="true"></button><button id="dots" data-t="dots" aria-pressed="false"></button>
+    </div>
+    <p id="say" role="status"></p>
+    <canvas id="view" tabindex="0"></canvas>
+    <canvas id="loupe" width="260" height="260" hidden></canvas>
+    <div class="row"><button id="undo" data-t="undo"></button><button id="clear" data-t="clear"></button></div>
+    <div id="result" hidden>
+      <label class="field"><span><span data-t="lift"></span> <i class="u"></i></span><input id="lift" type="number" inputmode="decimal" min="0" step="any" value="0" aria-describedby="lifthelp"></label>
+      <p class="quiet" id="lifthelp" data-t="liftHelp"></p>
+      <output id="size"></output>
+      <div id="area"></div>
+      <ul id="sides"></ul>
+      <button id="share" class="primary" data-t="share"></button>
+      <p class="quiet" data-t="note"></p>
+    </div>
+    <p class="quiet" id="cam"></p>
+    <label class="second"><span data-t="pick"></span><input type="file" id="again" accept="image/*"></label>
+  </section>
+
+  <section id="setup">
+    <label class="field"><span data-t="ref"></span><select id="ref">
+      <option value="card" data-t="card"></option><option value="a4" data-t="a4"></option>
+      <option value="letter" data-t="letter"></option><option value="custom" data-t="custom"></option></select></label>
+    <div id="custom" class="row" hidden>
+      <label class="field"><span><span data-t="long"></span> <i class="u"></i></span><input id="cw" type="number" inputmode="decimal" min="0" step="any"></label>
+      <label class="field"><span><span data-t="short"></span> <i class="u"></i></span><input id="ch" type="number" inputmode="decimal" min="0" step="any"></label>
+    </div>
+  </section>
+  <footer class="quiet"><p data-t="need"></p><p class="safe" data-t="privacy"></p></footer>
+</main>
+<dialog id="settings"><form method="dialog">
+  <h2 data-t="settings"></h2>
+  <label class="field"><span data-t="language"></span><select id="lang"></select></label>
+  <label class="field"><span data-t="region"></span><select id="region"></select></label>
+  <label class="field"><span data-t="unit"></span><select id="unit"></select></label>
+  <button class="second" id="recheck" data-t="check"></button>
+  <button class="primary">OK</button>
+</form></dialog>
+<script type="module" src="app.js"></script>
+</body>
+</html>
