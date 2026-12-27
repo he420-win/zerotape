@@ -58,3 +58,4 @@ dialog .primary { width: 100%; margin-top: 12px; }
   #work { grid-template-columns: minmax(0, 1.8fr) minmax(260px, 1fr); grid-template-rows: repeat(6, auto) 1fr; } #work > * { grid-column: 2; }
   #work > #stage { grid-column: 1; grid-row: 1 / -1; position: sticky; top: 8px; max-height: max(100vh - 84px, 260px); max-height: max(100dvh - 84px, 260px); }
 }
+h1:lang(ja) { word-break: keep-all; }  /* 「サイズ」 중간에서 줄이 바뀌지 않게. 끊을 곳은 문구의 \u200B */
