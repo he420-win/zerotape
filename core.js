@@ -178,7 +178,7 @@ export function measure({ corners, points, ref, cam, lift = 0, click = CLICK }) 
   }
   if (runs.length < 100) throw Error('tooSteep');
   const error = got.value.map((v, i) => runs.map(r => Math.abs(r[i] - v)).sort((a, b) => a - b)[Math.floor(runs.length * .95)]);
-  return { sides: got.value.slice(0, -1), sideErrors: error.slice(0, -1), area: got.value.at(-1), areaError: error.at(-1) };
+  return { sides: got.value.slice(0, -1), sideErrors: error.slice(0, -1), area: got.value[got.value.length - 1], areaError: error[error.length - 1] };
 }
 
 /** 대충 찍은 네 점 근처의 테두리를 찾아 직선끼리 만나는 점을 돌려준다. gray(x0, y0, w, h)는 흑백 조각을 준다. */
