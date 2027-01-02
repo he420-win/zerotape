@@ -251,3 +251,33 @@ function convex(pts) {  // 볼록 껍질(반시계)
   for (const q of p.reverse()) { while (hi.length > 1 && turn(hi[hi.length - 2], hi[hi.length - 1], q) <= 0) hi.pop(); hi.push(q); }
   return lo.slice(0, -1).concat(hi.slice(0, -1));
 }
+
+/** 사진에서 기준을 못 찾은 까닭을 짐작한다: 'glare'(반사) | 'dark'(어두움) | 'blurry'(흔들림) | null. ev는 촬영 정보로 본 그곳의 밝기 */
+export function flaw(px, w, h, ev = Infinity) {
+  const g = new Float32Array(w * h), hist = new Uint32Array(256);
+  let burnt = 0;
+  for (let i = 0; i < g.length; i++) {
+    const r = px[4 * i], a = px[4 * i + 1], b = px[4 * i + 2];
+    g[i] = .299 * r + .587 * a + .114 * b; hist[Math.round(g[i])]++;
+    if (Math.min(r, a, b) > 250) burnt++;
+  }
+  if (burnt > .0005 * g.length) return 'glare';
+  const top = brightest(hist, g.length), contrast = top + brightest(hist.reverse(), g.length) - 255;
+  if (ev < 4 || top < 90) return 'dark';  // EV 4는 약 40럭스: 밤에 작은 등 하나만 켠 방
+  const wide = Math.max(width(g, 1, w, h), width(g, w, w, h));
+  return wide > 2 || !wide && contrast > 60 ? 'blurry' : null;  // 밝고 어두운 곳은 있는데 뚜렷한 테두리가 하나도 없으면 심하게 흐린 사진
+}
+/** 밝은 쪽 0.5%의 밝기. 검은 책상에 놓인 흰 카드만 있어도 어두운 사진으로 보지 않는다 */
+export function brightest(hist, n) { let top = 255; for (let s = 0; top > 0 && (s += hist[top]) < .005 * n;) top--; return top; }
+/** 가장 뚜렷한 테두리들이 d 방향으로 얼마나 번졌는지. 또렷하면 1 안팎이다 */
+function width(g, d, w, h) {
+  const top = new Uint32Array(256), slope = i => Math.abs(g[i + d] - g[i - d]), list = [];
+  for (let y = 9; y < h - 9; y++) for (let x = 9; x < w - 9; x++) top[Math.round(slope(y * w + x))]++;
+  let high = 255; for (let s = 0; high > 0 && (s += top[high]) < .0002 * w * h;) high--;
+  if (high < 12) return 0;  // 뚜렷한 테두리가 없다
+  for (let y = 9; y < h - 9; y++) for (let x = 9; x < w - 9; x++) {
+    const i = y * w + x, s = slope(i);
+    if (s > .6 * high && s >= slope(i - d) && s >= slope(i + d)) list.push(Math.abs(g[i + 8 * d] - g[i - 8 * d]) / s);
+  }
+  return list.sort((a, b) => a - b)[list.length >> 1] || 0;
+}

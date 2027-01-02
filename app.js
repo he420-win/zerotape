@@ -1,5 +1,5 @@
 import { measure, misfit, stance, calibrate, findRef, readExif, camera, crosses, REFS } from './core.js';
-import { findShapes, region as spread, inside, distinct } from './detect.js';
+import { findShapes, region as spread, inside, distinct, flaw, brightest } from './detect.js';
 import { guide } from './guide.js';
 import { text, LANGS, langOf } from './i18n.js';
 import { length, area, REGIONS, LENGTHS, regionOf } from './units.js';
@@ -15,11 +15,13 @@ let photo = null, corners = null, points = [], picked = -1, result = null, last 
 let held = null;  // snap이 옮기기 전과 뒤의 점. 점을 더 찍으면 네모가 아니므로 되돌린다
 let virtual = false;  // 물체의 모서리가 변을 연장해 만나는 점인지(둥근 모서리)
 let from = null, fresh = false, tapped = null;  // 끌고 있는 자리, 방금 찍은 점인지, 윤곽 고르기에서 누른 자리
+let fell = false;  // 기준을 못 찾아 저절로 점 찍기로 넘어왔는지. 다음 사진은 다시 윤곽 고르기로 연다
+let rough = false;  // 기준의 테두리가 안 보여 누른 자리를 그대로 모서리로 썼는지
 let calm = 0;  // 이때까지의 터치는 무시한다. 급하게 두 번 눌러 다음 단계까지 눌리는 것을 막는다
 let zoom = { k: 1, x: 0, y: 0 };  // 보이는 부분의 왼쪽 위(사진 px)와 배율
 
 const t = k => text[lang][k];
-const say = (key, bad) => { last = [key, bad]; $('say').textContent = t(key) || t('fail'); $('say').classList.toggle('bad', !!bad); };
+const say = (key, bad) => { last = [key, bad]; $('say').textContent = key.split(' ').map(t).filter(Boolean).join(' ') || t('fail'); $('say').classList.toggle('bad', !!bad); };
 const options = (el, list, value) => { el.replaceChildren(...list.map(([v, name]) => new Option(name, v))); el.value = value; };
 const inputUnit = () => unit === 'ftin' ? 'in' : unit;
 const toMm = id => $(id).valueAsNumber * { mm: 1, cm: 10, m: 1000, in: 25.4 }[inputUnit()];
@@ -65,7 +67,7 @@ async function load(file) {
   const read = () => file.arrayBuffer(), buf = await read().catch(() => new Promise(r => setTimeout(r, 500)).then(read));
   const img = new Image(), src = document.createElement('canvas'), g = src.getContext('2d', { willReadFrequently: true });
   const show = u => new Promise((ok, no) => { img.onload = ok; img.onerror = () => no(Error('badPhoto')); img.src = u; });
-  const blob = new Blob([buf], { type: file.type }), url = URL.createObjectURL(blob);
+  const exif = readExif(buf), blob = new Blob([buf], { type: file.type }), url = URL.createObjectURL(blob);
   try {  // <img>는 1~2억 화소 사진을 브라우저가 줄여서 풀 수 있어 메모리가 적은 기기에서도 버틴다
     await show(url).catch(async e => show(await toJpeg(blob).catch(() => { throw e; })));
     // 3264px(800만 화소)면 카드 테두리를 픽셀보다 세밀하게 찾기에 넉넉하다. 더 크면 아이폰에서 메모리가 모자라 사진이 사라진다
@@ -75,7 +77,7 @@ async function load(file) {
     g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, src.width, src.height);
   } catch (err) { URL.revokeObjectURL(url); throw err; }
   // 원본 그림(img)은 남겨 둔다: iOS 사파리는 다른 앱을 다녀오거나 메모리가 모자라면 화면에 붙지 않은 캔버스를 비우는데, 그때 다시 그린다
-  return { src, g, img, url, mark: g.getImageData(0, 0, 1, 1).data[3], cam: camera(readExif(buf), src.width, src.height, cams) };
+  return { src, g, img, url, mark: g.getImageData(0, 0, 1, 1).data[3], cam: camera(exif, src.width, src.height, cams), ev: exif.ev };
 }
 const drop = p => { if (p) { p.small = null; p.src.width = p.src.height = 0; if (p.url) URL.revokeObjectURL(p.url); p.img.src = ''; } };  // 큰 사진의 메모리를 바로 돌려준다
 function ready(p) {  // 비워진 사진 캔버스를 원본 그림에서 다시 만든다
@@ -85,13 +87,24 @@ function ready(p) {  // 비워진 사진 캔버스를 원본 그림에서 다시
   if (lost) {
     const c = document.createElement('canvas'), g = c.getContext('2d', { willReadFrequently: true });
     c.width = p.src.width; c.height = p.src.height; g.imageSmoothingQuality = 'high'; g.drawImage(p.img, 0, 0, c.width, c.height);
-    p.src.width = p.src.height = 0; p.src = c; p.g = g;
+    p.src.width = p.src.height = 0; p.src = c; p.g = g; paint(p);
   }
   return p;
 }
+function paint(p) {  // 사진을 p.gain배 밝게 한다. 색 닷지는 나눗셈이라 화소를 하나씩 읽지 않아도 된다
+  if (!(p.gain > 1)) return;
+  const v = Math.round(255 * (1 - 1 / p.gain));
+  p.g.save(); p.g.globalCompositeOperation = 'color-dodge'; p.g.fillStyle = `rgb(${v},${v},${v})`; p.g.fillRect(0, 0, p.src.width, p.src.height); p.g.restore();
+}
+function retry(p) {  // 못 찾은 까닭을 적어 두고, 밝게 고친 사진을 더 작게 줄여(잡티가 준다) 다시 볼 준비를 한다. 사진마다 한 번
+  const { px, w, h } = shrink(p), hist = new Uint32Array(256);
+  for (let i = 0; i < px.length; i += 4) hist[Math.round(.299 * px[i] + .587 * px[i + 1] + .114 * px[i + 2])]++;
+  p.why = flaw(px, w, h, p.ev) || 'unseen'; p.gain = Math.min(8, 200 / Math.max(1, brightest(hist, w * h)));
+  ready(p); paint(p); p.small = null; p.long = 667;
+}
 const tiny = p => Math.max(p.src.width, p.src.height) < 2400;
 let turn = 0;  // 사진을 여는 사이 다른 사진을 고르거나 나가면 앞의 것은 버린다
-for (const id of ['shoot', 'pick', 'again']) $(id).onchange = async e => {
+for (const id of ['shoot', 'pick', 'again', 'retake']) $(id).onchange = async e => {
   const file = e.target.files[0];
   e.target.value = '';
   if (!file) return;
@@ -101,10 +114,10 @@ for (const id of ['shoot', 'pick', 'again']) $(id).onchange = async e => {
   try { p = await load(file); } catch (err) { console.warn(String(err)); if (now === turn) say(err.message === 'badPhoto' ? 'badPhoto' : 'fail', true); return; }
   if (now !== turn) return drop(p);
   photo = p; tried = missing = false; showCam(); reset(); window.scrollTo(0, 0);
-  if (auto) search();
+  if (fell) { fell = false; mode(true); } else if (auto) search();
 };
 function close() {  // 앞 사진의 치수나 높이가 새 사진에 남지 않게 모두 비운다
-  drop(photo); photo = shapes = null; $('lift').value = 0;
+  drop(photo); photo = shapes = null; missing = false; $('lift').value = 0;
   view.width = view.height = 0; view.style.width = ''; $('cam').textContent = ''; reset();
 }
 function showCam() {
@@ -113,7 +126,7 @@ function showCam() {
 }
 function shrink(p) {  // 긴 변 1000px로 줄인 사진. 윤곽 찾기와 색 영역 찾기에 쓴다
   if (p.small) return p.small;
-  const { src } = ready(p), { width: W, height: H } = src, k = Math.min(1, 1000 / Math.max(W, H)), c = document.createElement('canvas');
+  const { src } = ready(p), { width: W, height: H } = src, k = Math.min(1, (p.long || 1000) / Math.max(W, H)), c = document.createElement('canvas');
   c.width = Math.floor(W * k); c.height = Math.floor(H * k);
   const g = c.getContext('2d', { willReadFrequently: true });
   g.imageSmoothingQuality = 'high'; g.drawImage(src, 0, 0, c.width, c.height);
@@ -131,9 +144,18 @@ function search() {  // 화면에 안내를 먼저 그린 뒤 찾는다. 찾는 
     if (photo !== now || shapes) return;
     try { shapes = outlines(now); } catch (err) { console.error(err); shapes = []; }
     drawn = distinct(shapes);
-    if (!corners && !tried) findCard();
+    if (!corners && !tried) seek();
     draw(); update();
   }));
+}
+function seek() {  // 못 찾으면 밝게 고쳐 한 번 더 찾고, 그래도 없으면 모서리를 직접 누르게 한다
+  findCard();
+  if (missing && !photo.why) {
+    retry(photo);
+    try { shapes = outlines(photo); } catch (err) { console.error(err); shapes = []; }
+    drawn = distinct(shapes); findCard();
+  }
+  if (missing) { fell = true; mode(false); } else if (fell) { fell = false; mode(true); }
 }
 function findCard() {  // 사진 속 윤곽 가운데 기준(카드 등)의 비율·원근에 맞는 것을 골라 바로 기준으로 쓴다
   tried = true;
@@ -149,8 +171,8 @@ function mode(on) {
   if (photo && on && !shapes) search();
   draw(); update();
 }
-$('auto').onclick = () => mode(true);
-$('dots').onclick = () => mode(false);
+$('auto').onclick = () => { fell = false; mode(true); };
+$('dots').onclick = () => { fell = false; mode(false); };
 function kind(line) { open = line; $('line').setAttribute('aria-pressed', line); $('plane').setAttribute('aria-pressed', !line); draw(); update(); }  // 찍은 점은 그대로 둔다
 $('line').onclick = () => kind(true);
 $('plane').onclick = () => kind(false);
@@ -200,9 +222,12 @@ function choose(p) {  // 누른 곳을 둘러싼 윤곽을 고른다. 같은 곳
   calm = performance.now() + 400;
   spot = p; points = here[rank].map(q => [...q]); picked = -1; virtual = here[rank] === own; draw(); update();
 }
-function reset() { from = tapped = null; found = false; virtual = false; held = null; $('loupe').hidden = true; corners = null; points = []; picked = -1; result = null; spot = null; zoom = { k: 1, x: 0, y: 0 }; askRef(); draw(); show(); }
+function reset() { from = tapped = null; found = rough = false; virtual = false; held = null; $('loupe').hidden = true; corners = null; points = []; picked = -1; result = null; spot = null; zoom = { k: 1, x: 0, y: 0 }; askRef(); draw(); show(); }
 const small = () => $('ref').value === 'card';  // 화면에서 작게 보여 먼저 확대할 기준
-function askRef() { say(auto ? shapes ? missing ? 'noRefFound' : 'pickRef' : 'finding' : small() && zoom.k === 1 && !points.length ? 'tapCard' : 'tapRef'); }
+function askRef() {
+  if (!auto && missing && zoom.k === 1 && !points.length) return say(`${photo.why} byHand ${small() ? 'tapCard' : 'tapRef'}`, true);
+  say(auto ? shapes ? missing ? 'noRefFound' : 'pickRef' : 'finding' : small() && zoom.k === 1 && !points.length ? 'tapCard' : 'tapRef');
+}
 
 const scale = () => photo.src.width / view.clientWidth / zoom.k;  // 화면 1px이 사진 몇 px인지
 const at = (x, y) => { const r = view.getBoundingClientRect(), s = scale(); return [zoom.x + (x - r.left) * s, zoom.y + (y - r.top) * s]; };
@@ -362,13 +387,16 @@ function update() {
     if (!corners) {
       if (points.length === 4) {
         if (crosses(points)) points = ring(points);
-        corners = findRef(grayOf(photo), points);
+        try { corners = findRef(grayOf(photo), points); } catch (err) {  // 어둡거나 흐려 못 찾은 사진은 누른 자리를 쓰되, 기준의 모양과 맞을 때만
+          if (!missing || err.message !== 'noEdge' || misfit(points, refSize(), photo.cam) > .03) throw err;
+          corners = points; rough = true;
+        }
         points = []; picked = -1; zoom = { k: 1, x: 0, y: 0 }; calm = performance.now() + 400; draw(); say(lined() ? 'tapLine' : 'tapObj');
       } else askRef();
     } else if (points.length < (lined() ? 2 : 3)) say(auto ? found && !points.length ? 'refFound' : 'pickObj' : lined() ? 'tapLine' : 'tapObj');
     else {
       const lift = toMm('lift') || 0;
-      result = measure({ corners, points: shape(), ref: refSize(), cam: photo.cam, lift: Math.max(0, lift), open: lined(),
+      result = measure({ corners, points: shape(), ref: refSize(), cam: photo.cam, lift: Math.max(0, lift), open: lined(), grip: rough ? 2 : .3,
         click: auto ? Math.max(1, Math.max(photo.src.width, photo.src.height) / 1000) : 1 });  // 자동 윤곽은 줄인 사진에서 찾아 그만큼 덜 세밀하다
       const { sides, sideErrors, total, totalError, area, areaError } = result;  // 점이 많으면 짧은 변 하나가 아니라 전체로 판단한다
       const off = total ? totalError / total : sides.length > 4 ? areaError / area / 2 : Math.max(...sides.map((v, i) => sideErrors[i] / v)), bad = off > (auto ? .04 : .02);
@@ -381,7 +409,7 @@ function update() {
 }
 $('ref').onchange = () => {
   $('custom').hidden = $('ref').value !== 'custom';
-  if (found && photo && shapes) { corners = null; found = false; points = []; findCard(); draw(); }  // 저절로 고른 기준은 바뀐 기준으로 다시 찾는다
+  if ((found || missing && !corners) && photo && shapes) { corners = null; found = false; points = []; seek(); draw(); }  // 저절로 고른 기준은 바뀐 기준으로 다시 찾는다
   update();
 };
 $('cw').oninput = $('ch').oninput = $('lift').oninput = update;
@@ -453,8 +481,9 @@ $('test').onchange = async e => {
     if (now !== turn) return;
     if (tiny(p)) throw Error('lowRes');
     if (p.cam.source === 'zoom' || testCam && testCam.key !== p.cam.key) { shots = []; testCam = null; throw Error('mixLens'); }
-    const c = bestRef(p, outlines(p), REFS.card, 12, .02);
-    if (!c) throw Error('noCard');
+    let c = bestRef(p, outlines(p), REFS.card, 12, .02);
+    if (!c) { retry(p); c = bestRef(p, outlines(p), REFS.card, 12, .02); }
+    if (!c) throw Error(p.why === 'unseen' ? 'noCard' : p.why);
     const { tilt, long } = stance(c, REFS.card, p.cam);
     if (tilt < 30 || tilt > 60) throw Error('badAngle');
     if (long !== shots.length > 0) throw Error('badSide');

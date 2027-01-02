@@ -154,8 +154,8 @@ export function calibrate(shots, ref, cam) {
   return { f, k1: 0, k2: 0, err };
 }
 
-/** corners: 기준의 네 모서리, points: 물체 꼭짓점(click: 그 흔들림 px), ref: 기준의 [긴 쪽, 짧은 쪽], open: 둘러싸지 않고 이어진 길이만 잰다(점 2개부터). 실패하면 Error(message = 안내문 이름). */
-export function measure({ corners, points, ref, cam, lift = 0, click = CLICK, open = false }) {
+/** corners: 기준의 네 모서리, points: 물체 꼭짓점(click: 그 흔들림 px), ref: 기준의 [긴 쪽, 짧은 쪽], grip: 기준 모서리의 흔들림 px, open: 둘러싸지 않고 이어진 길이만 잰다(점 2개부터). 실패하면 Error(message = 안내문 이름). */
+export function measure({ corners, points, ref, cam, lift = 0, click = CLICK, open = false, grip = .3 }) {
   if (points.length < (open ? 2 : 3)) throw Error('needPoints');
   if (!open && crosses(points)) throw Error('crossed');
   const [w, h] = ref;
@@ -171,7 +171,7 @@ export function measure({ corners, points, ref, cam, lift = 0, click = CLICK, op
   const residual = Math.sqrt(got.cost / 2) * cam.f;
   if (residual > Math.max(3, 0.02 * len(sub(corners[1], corners[0])))) throw Error('notRef');
   // 점과 화각을 흔들어 결과가 얼마나 변하는지로 오차를 추정한다
-  const rnd = randn(1), noise = Math.max(residual, 0.3), runs = [];
+  const rnd = randn(1), noise = Math.max(residual, grip), runs = [];
   const shake = (p, s) => p.map(q => q.map(v => v + s * rnd()));
   for (let i = 0; i < 150; i++) {
     const r = run(shake(corners, noise), shake(points, click), { ...cam, f: cam.f * (1 + cam.err * rnd()) }, [got.s]);
@@ -243,9 +243,9 @@ function blur(src, w, h) {
   return pass(pass(src, 1, w, h, w), w, h, w, 1);
 }
 
-/** JPEG의 촬영 정보에서 기종, 35mm 환산 초점거리, 디지털 확대 배율을 읽는다. 없으면 {}. */
+/** JPEG의 촬영 정보에서 기종, 35mm 환산 초점거리, 디지털 확대 배율, 찍은 곳의 밝기(ev)를 읽는다. 없으면 {}. */
 export function readExif(buf) {
-  const d = new DataView(buf), out = {};
+  const d = new DataView(buf), out = {}, shot = {};
   try {
     let p = 2;
     if (d.getUint32(4) === 0x66747970) {  // HEIC('ftyp'): 'Exif\0\0' 바로 뒤에 II*나 MM*가 오는 곳을 찾는다
@@ -266,10 +266,14 @@ export function readExif(buf) {
         if (tag === 0x110) out.model = text(count > 4 ? u32(e + 8) : e + 8, count);
         if (tag === 0xA405) out.f35 = u16(e + 8);
         if (tag === 0xA404) { const o = u32(e + 8), z = u32(o) / u32(o + 4); if (z > 0 && z < 1000) out.zoom = z; }
+        if (tag === 0x829A || tag === 0x829D) { const o = u32(e + 8); shot[tag] = u32(o) / u32(o + 4); }  // 노출 시간, 조리개
+        if (tag === 0x8827 || tag === 0x9209) shot[tag] = u16(e + 8);  // 감도, 플래시
         if (tag === 0x8769) read(u32(e + 8));
       }
     };
     read(u32(4));
+    const ev = Math.log2(shot[0x829D] ** 2 / shot[0x829A] * 100 / shot[0x8827]);
+    if (Number.isFinite(ev) && !(shot[0x9209] & 1)) out.ev = ev;  // 플래시가 터진 사진은 그곳의 밝기를 알 수 없다
   } catch (e) { if (!(e instanceof RangeError)) throw e; }  // 잘리거나 깨진 촬영 정보
   return out;
 }
