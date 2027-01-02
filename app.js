@@ -10,8 +10,9 @@ const store = { get() { try { return JSON.parse(localStorage.getItem('zerotape')
 const saved = store.get(), cams = saved.cams || {}, prefer = navigator.languages || [navigator.language];
 let lang = LANGS[saved.lang] ? saved.lang : langOf(prefer), region = REGIONS[saved.region] ? saved.region : regionOf(prefer);
 let unit = LENGTHS.includes(saved.unit) ? saved.unit : REGIONS[region][0];
-let auto = true, shapes = null, drawn = [], rank = 0, spot = null, tried = false, found = false, missing = false;  // 자동 윤곽(사진 px), 미리 보여 줄 것, 같은 곳을 다시 누른 횟수, 카드를 저절로 찾아봤는지, 그렇게 찾은 카드인지, 못 찾았는지
+let auto = true, open = false, shapes = null, drawn = [], rank = 0, spot = null, tried = false, found = false, missing = false;  // open: 점 찍기에서 길이만 재는지. 자동 윤곽(사진 px), 미리 보여 줄 것, 같은 곳을 다시 누른 횟수, 카드를 저절로 찾아봤는지, 그렇게 찾은 카드인지, 못 찾았는지
 let photo = null, corners = null, points = [], picked = -1, result = null, last = ['tapRef', false];
+let held = null;  // snap이 옮기기 전과 뒤의 점. 점을 더 찍으면 네모가 아니므로 되돌린다
 let virtual = false;  // 물체의 모서리가 변을 연장해 만나는 점인지(둥근 모서리)
 let from = null, fresh = false, tapped = null;  // 끌고 있는 자리, 방금 찍은 점인지, 윤곽 고르기에서 누른 자리
 let calm = 0;  // 이때까지의 터치는 무시한다. 급하게 두 번 눌러 다음 단계까지 눌리는 것을 막는다
@@ -143,13 +144,17 @@ function findCard() {  // 사진 속 윤곽 가운데 기준(카드 등)의 비�
   if (best) { corners = best; found = true; missing = false; } else missing = true;
 }
 function mode(on) {
-  auto = on; $('auto').setAttribute('aria-pressed', on); $('dots').setAttribute('aria-pressed', !on);
-  points = []; picked = -1; spot = null; virtual = false;
+  auto = on; $('auto').setAttribute('aria-pressed', on); $('dots').setAttribute('aria-pressed', !on); $('kind').hidden = on;
+  points = []; picked = -1; spot = null; virtual = false; held = null;
   if (photo && on && !shapes) search();
   draw(); update();
 }
 $('auto').onclick = () => mode(true);
 $('dots').onclick = () => mode(false);
+function kind(line) { open = line; $('line').setAttribute('aria-pressed', line); $('plane').setAttribute('aria-pressed', !line); draw(); update(); }  // 찍은 점은 그대로 둔다
+$('line').onclick = () => kind(true);
+$('plane').onclick = () => kind(false);
+const lined = () => open && !auto;
 const grayOf = p => (x, y, w, h) => {
   const d = ready(p).g.getImageData(x, y, w, h).data, out = new Float32Array(w * h);
   for (let i = 0; i < out.length; i++) out[i] = .299 * d[4 * i] + .587 * d[4 * i + 1] + .114 * d[4 * i + 2];
@@ -195,7 +200,7 @@ function choose(p) {  // 누른 곳을 둘러싼 윤곽을 고른다. 같은 곳
   calm = performance.now() + 400;
   spot = p; points = here[rank].map(q => [...q]); picked = -1; virtual = here[rank] === own; draw(); update();
 }
-function reset() { from = tapped = null; found = false; virtual = false; $('loupe').hidden = true; corners = null; points = []; picked = -1; result = null; spot = null; zoom = { k: 1, x: 0, y: 0 }; askRef(); draw(); show(); }
+function reset() { from = tapped = null; found = false; virtual = false; held = null; $('loupe').hidden = true; corners = null; points = []; picked = -1; result = null; spot = null; zoom = { k: 1, x: 0, y: 0 }; askRef(); draw(); show(); }
 const small = () => $('ref').value === 'card';  // 화면에서 작게 보여 먼저 확대할 기준
 function askRef() { say(auto ? shapes ? missing ? 'noRefFound' : 'pickRef' : 'finding' : small() && zoom.k === 1 && !points.length ? 'tapCard' : 'tapRef'); }
 
@@ -213,14 +218,14 @@ function draw() {
   view.style.width = css + 'px'; view.width = Math.round(css * dpr); view.height = Math.round(css * dpr * H / W);
   const s = scale(), f = view.width / W * zoom.k;
   ctx.setTransform(f, 0, 0, f, -zoom.x * f, -zoom.y * f);
-  const path = (list, color) => {
+  const path = (list, color, open) => {
     ctx.strokeStyle = color; ctx.lineWidth = 2 * s; ctx.beginPath();
-    list.forEach(p => ctx.lineTo(...p)); ctx.closePath(); ctx.stroke();
+    list.forEach(p => ctx.lineTo(...p)); if (!open) ctx.closePath(); ctx.stroke();
   };
   ctx.drawImage(ready(photo).src, 0, 0);
   if (auto && !points.length) for (const q of drawn) { path(q, '#0009'); ctx.setLineDash([6 * s, 4 * s]); path(q, '#35d6ff'); ctx.setLineDash([]); }
   if (corners) path(corners, '#00c853');
-  if (virtual && points.length === 4) {  // 네 변을 앞뒤로 늘인 점선: 둥근 모서리 바깥의 만나는 점이 모서리임을 보여 준다
+  if (virtual && !lined() && points.length === 4) {  // 네 변을 앞뒤로 늘인 점선: 둥근 모서리 바깥의 만나는 점이 모서리임을 보여 준다
     ctx.setLineDash([5 * s, 4 * s]); ctx.lineWidth = 1.5 * s;
     points.forEach((a, i) => {
       const b = points[(i + 1) % 4], d = [b[0] - a[0], b[1] - a[1]];
@@ -229,10 +234,13 @@ function draw() {
     });
     ctx.setLineDash([]);
   }
-  path(points, '#ff3d2e');
+  const shown = shape();
+  path(shown, '#ff3d2e', !!corners && lined());
   for (const [x, y] of points) for (const [r, c] of [[8, '#fff'], [6.5, '#ff3d2e']]) {
     ctx.strokeStyle = c; ctx.lineWidth = 2 * s; ctx.beginPath(); ctx.arc(x, y, r * s, 0, 7); ctx.stroke();
   }
+  ctx.font = `700 ${15 * s}px system-ui, sans-serif`; ctx.lineWidth = 4 * s; ctx.strokeStyle = '#fff'; ctx.fillStyle = '#c22f1d'; ctx.lineJoin = 'round';
+  shown.forEach(([x, y], i) => { ctx.strokeText(i + 1, x + 11 * s, y - 9 * s); ctx.fillText(i + 1, x + 11 * s, y - 9 * s); });  // 결과의 '1–2'가 어디인지 알게
 }
 function magnify([x, y], clientX) {
   const l = $('loupe'), c = l.getContext('2d'), n = 26;
@@ -244,6 +252,7 @@ function magnify([x, y], clientX) {
 }
 
 const fingers = new Map();
+let beside = null;
 view.onpointerdown = e => {
   if (e.isPrimary) { fingers.clear(); from = tapped = null; }  // 손을 뗀 신호를 못 받은 손가락이 남아 있지 않게
   if (!photo || e.timeStamp < calm || !e.isPrimary && !fingers.size) return;
@@ -251,12 +260,13 @@ view.onpointerdown = e => {
   view.setPointerCapture(e.pointerId);
   if (fingers.size > 1) {  // 두 손가락이면 방금 찍힌 점을 취소하고 확대로 바꾼다
     if (from && fresh) points.pop();
-    from = tapped = null; picked = -1; $('loupe').hidden = true; draw();
+    from = tapped = beside = null; picked = -1; $('loupe').hidden = true; draw();
     return;
   }
   const s = scale(), p = at(e.clientX, e.clientY);
   picked = points.findIndex(q => Math.hypot(q[0] - p[0], q[1] - p[1]) < 20 * s);
   fresh = picked < 0;
+  beside = !fresh && !auto && corners && Math.hypot(points[picked][0] - p[0], points[picked][1] - p[1]) > 10 * s ? { p, x: e.clientX, y: e.clientY } : null;  // 점 바로 옆을 눌렀다
   if (fresh && auto) { tapped = [e.clientX, e.clientY]; return; }
   if (fresh) {
     if (!corners && points.length === 4) return;
@@ -291,9 +301,11 @@ view.onpointerup = view.onpointercancel = e => {
   }
   if (!from) return;
   from = null; $('loupe').hidden = true;
-  if (!auto && points.length >= 4 && crosses(points)) { const p = points[picked]; points = ring(points); picked = points.indexOf(p); draw(); }  // 순서가 엇갈리게 찍은 점
+  if (beside && e.type === 'pointerup' && Math.hypot(e.clientX - beside.x, e.clientY - beside.y) < 3) { picked = points.push(beside.p) - 1; fresh = true; draw(); }  // 끌지 않았으면 가까운 새 모서리다
+  beside = null;
   if (e.type === 'pointercancel' && fresh && points[picked]) { points.splice(picked, 1); picked = -1; draw(); return update(); }  // 전화나 화면 밀기로 끊긴 터치
-  if (!auto && corners && fresh && points.length === 4) snap();
+  if (fresh) snap();
+  if (fresh && held && points.length === 5) { points = points.map((p, i) => p === held.to[i] ? held.from[i] : p); held = null; virtual = false; draw(); }
   if (!corners && small() && zoom.k === 1 && points.length === 1) {  // 첫 터치는 카드 쪽으로 확대만 한다
     const p = points.pop(), r = view.getBoundingClientRect();
     zoomTo(Math.min(2, Math.max(photo.src.width, photo.src.height) / 1000), p, r.left + r.width / 2, r.top + r.height / 2);  // 너무 키우면 카드 모서리가 화면 밖으로 나간다
@@ -309,13 +321,14 @@ view.onkeydown = e => {
 };
 $('undo').onclick = () => {
   if (auto && points.length) { points = []; spot = null; } else if (points.length) points.pop(); else if (corners) return reset();
-  virtual = false;
+  virtual = false; snap();
   picked = points.length - 1; draw(); update();
 };
 $('clear').onclick = () => { if (photo) reset(); };
 
 function snap() {  // 대충 찍은 네 점을 물체 테두리에 맞추고, 네 변을 연장해 만나는 점을 모서리로. 둥근 모서리도 바깥 꼭짓점으로 잡힌다
-  const L = points.reduce((t, p, i) => t + Math.hypot(p[0] - points[(i + 1) % 4][0], p[1] - points[(i + 1) % 4][1]), 0) / 4;
+  if (auto || !corners || lined() || points.length !== 4) return;
+  const order = shape(), L = order.reduce((t, p, i) => t + Math.hypot(p[0] - order[(i + 1) % 4][0], p[1] - order[(i + 1) % 4][1]), 0) / 4;
   const near = q => {  // 찍은 점마다 가장 가까운 모서리를 짝지어, 모두 가까우면 찍은 순서대로 돌려준다
     if (!q) return null;
     const out = points.map(p => q.reduce((b, c) => Math.hypot(c[0] - p[0], c[1] - p[1]) < Math.hypot(b[0] - p[0], b[1] - p[1]) ? c : b));
@@ -323,12 +336,19 @@ function snap() {  // 대충 찍은 네 점을 물체 테두리에 맞추고, �
   };
   const middle = [0, 1].map(k => points.reduce((t, p) => t + p[k], 0) / 4);
   let q = null;
-  try { q = near(findRef(grayOf(photo), points, .12)); } catch { /* 곧은 변이 뚜렷하지 않다 */ }  // 곧은 변: 픽셀보다 세밀하게 맞춘 선의 교점
+  try { q = near(findRef(grayOf(photo), order, .12)); } catch { /* 곧은 변이 뚜렷하지 않다 */ }  // 곧은 변: 픽셀보다 세밀하게 맞춘 선의 교점
   if (!q) q = near(patch(middle));  // 옆이 부푼 물체: 색 영역의 바깥 접선. 둘 다 못 찾으면 찍은 대로 둔다
-  if (q) { points = q.map(c => [...c]); picked = -1; virtual = true; draw(); }
+  if (q) { const from = points; points = q.map(c => [...c]); held = { from, to: points.slice() }; picked = -1; virtual = true; draw(); }
 }
-// 점들을 가운데를 둘러 도는 순서로. 오목한 모양도 가운데에서 다 보이면 맞는다
+// 점들을 가운데를 둘러 도는 순서로
 const ring = ps => { const c = [0, 1].map(k => ps.reduce((s, p) => s + p[k], 0) / ps.length), a = p => Math.atan2(p[1] - c[1], p[0] - c[0]); return [...ps].sort((p, q) => a(p) - a(q)); };
+const convex = q => q.every((a, i) => { const b = q[(i + 1) % q.length], c = q[(i + 2) % q.length]; return (b[0] - a[0]) * (c[1] - b[1]) > (b[1] - a[1]) * (c[0] - b[0]); });
+// 면적을 잴 둘레. 순서가 엇갈리게 찍었어도 볼록한 모양이면 답이 하나라 바로잡는다. 오목하면 짐작하지 않고 'crossed'로 알린다. 찍은 점 자체는 그대로 둔다
+function shape() {
+  if (corners && lined() || points.length < 4 || !crosses(points)) return points;
+  const q = ring(points);
+  return convex(q) ? q : points;
+}
 function refSize() {
   if ($('ref').value !== 'custom') return REFS[$('ref').value];
   const a = [toMm('cw'), toMm('ch')];
@@ -343,15 +363,16 @@ function update() {
       if (points.length === 4) {
         if (crosses(points)) points = ring(points);
         corners = findRef(grayOf(photo), points);
-        points = []; picked = -1; zoom = { k: 1, x: 0, y: 0 }; calm = performance.now() + 400; draw(); say('tapObj');
+        points = []; picked = -1; zoom = { k: 1, x: 0, y: 0 }; calm = performance.now() + 400; draw(); say(lined() ? 'tapLine' : 'tapObj');
       } else askRef();
-    } else if (points.length < 3) say(auto ? found && !points.length ? 'refFound' : 'pickObj' : 'tapObj');
+    } else if (points.length < (lined() ? 2 : 3)) say(auto ? found && !points.length ? 'refFound' : 'pickObj' : lined() ? 'tapLine' : 'tapObj');
     else {
       const lift = toMm('lift') || 0;
-      result = measure({ corners, points, ref: refSize(), cam: photo.cam, lift: Math.max(0, lift),
+      result = measure({ corners, points: shape(), ref: refSize(), cam: photo.cam, lift: Math.max(0, lift), open: lined(),
         click: auto ? Math.max(1, Math.max(photo.src.width, photo.src.height) / 1000) : 1 });  // 자동 윤곽은 줄인 사진에서 찾아 그만큼 덜 세밀하다
-      const bad = Math.max(...result.sides.map((v, i) => result.sideErrors[i] / v)) > (auto ? .04 : .02);
-      say(bad ? 'wide' : virtual ? 'extended' : auto ? 'next' : 'adjust', bad);
+      const { sides, sideErrors, total, totalError, area, areaError } = result;  // 점이 많으면 짧은 변 하나가 아니라 전체로 판단한다
+      const off = total ? totalError / total : sides.length > 4 ? areaError / area / 2 : Math.max(...sides.map((v, i) => sideErrors[i] / v)), bad = off > (auto ? .04 : .02);
+      say(bad ? 'wide' : virtual && !lined() ? 'extended' : auto ? 'next' : 'adjust', bad);
     }
   } catch (err) {
     if (!text.en[err.message]) console.error(err);
@@ -367,21 +388,23 @@ $('cw').oninput = $('ch').oninput = $('lift').oninput = update;
 
 function summary() {
   const { sides: s, sideErrors: e } = result, L = v => length(v, unit, lang);
+  const sides = s.map((v, i) => [L(v), `± ${L(e[i])}`]), sum = s.reduce((a, b) => a + b);
+  if (result.total) return { box: s.length > 1 ? `${t('total')} ${L(result.total)}` : L(s[0]), area: s.length > 1 ? `± ${L(result.totalError)}` : sides[0][1], sides: s.length > 1 ? sides : [] };
   const box = s.length === 4 ? `${L((s[0] + s[2]) / 2)} × ${L((s[1] + s[3]) / 2)}` : '';
-  return { box, area: REGIONS[region].slice(1).map(u => area(result.area, u, lang).replaceAll(' ', '\u00a0')).join(' ≈ '), sides: s.map((v, i) => [L(v), `± ${L(e[i])}`]) };
+  return { box, area: `${t('area')} ` + REGIONS[region].slice(1).map(u => area(result.area, u, lang).replaceAll(' ', '\u00a0')).join(' ≈ '), round: `${t('perimeter')} ${L(sum)}`, sides };
 }
 function show() {
   $('result').hidden = !result;
   if (!result) return;
   const r = summary();
-  $('size').textContent = r.box; $('area').textContent = `${t('area')} ${r.area}`;
+  $('size').textContent = r.box; $('area').textContent = r.area; $('round').textContent = r.round || '';
   $('sides').replaceChildren(...r.sides.map(([v, e], i) => {
     const li = document.createElement('li'), a = document.createElement('span'), b = document.createElement('span');
-    a.textContent = `${i + 1}–${(i + 1) % r.sides.length + 1}`; b.textContent = `${v} ${e}`; li.append(a, b); return li;
+    a.textContent = `${i + 1}–${result.total ? i + 2 : (i + 1) % r.sides.length + 1}`; b.textContent = `${v} ${e}`; li.append(a, b); return li;
   }));
 }
 $('share').onclick = async () => {
-  const r = summary(), msg = [r.box || r.sides.map(s => s[0]).join(', '), `${t('area')} ${r.area}`, 'Zerotape'].join('\n');
+  const r = summary(), msg = [r.box, r.box && !result.total ? '' : r.sides.map(s => s[0]).join(', '), result.total ? '' : r.area, 'Zerotape'].filter(Boolean).join('\n');
   try {
     if (window.Capacitor?.getPlatform?.() === 'android') await window.Capacitor.nativePromise('Photo', 'share', { text: msg });  // 안드로이드 웹 화면에는 공유 기능이 없다
     else if (navigator.share) await navigator.share({ text: msg }); else await navigator.clipboard.writeText(msg);
@@ -389,15 +412,16 @@ $('share').onclick = async () => {
 };
 
 // 카메라 확인: 그림대로 카드를 세 방향에서 찍으면 이 휴대폰의 렌즈 값을 구해 저장한다
-const SIDES = [['front', 0], ['left', -90], ['right', 90]];
+const SIDES = ['front', 'left', 'right'];  // guide.js의 SPOTS와 같은 순서
 let shots = [], testCam = null, note = null;  // note: [글 이름, 문제인지]
 function step() {
-  const done = shots.length === SIDES.length, [key, side] = SIDES[Math.min(shots.length, 2)];
+  const done = shots.length === SIDES.length, key = SIDES[Math.min(shots.length, 2)];
   $('count').textContent = done ? '' : `${shots.length + 1}/${SIDES.length}`;
   $('checksay').textContent = done ? t('checkDone') : [note && t(note[0]), t(key)].filter(Boolean).join(' ');
   $('checksay').classList.toggle('bad', !!note?.[1]);
-  $('guide').innerHTML = done ? '' : guide(side, inputUnit() === 'in' ? '12 in' : '30 cm');
-  $('snap').hidden = $('tip').hidden = done; $('check').classList.toggle('split', !done);
+  $('guide').innerHTML = guide(shots.length, inputUnit() === 'in' ? '12 in' : '30 cm');
+  $('snapsay').textContent = `${t('take')} ${shots.length + 1}/${SIDES.length}`;
+  $('snap').hidden = $('tip').hidden = done;
 }
 function page(id) { for (const s of ['home', 'check', 'work']) $(s).hidden = s !== id; $('setup').hidden = id === 'check'; scrollTo(0, 0);
   if (id !== 'home' && !history.state) history.pushState(1, '');  // 뒤로 가기를 누르면 앱이 꺼지는 대신 앞 화면으로

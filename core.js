@@ -100,8 +100,9 @@ function onPlane([u, v], { R, t }, lift) {  // 시선과 물체 면이 만나는
   return [dot(R.map(r => r[0]), p), dot(R.map(r => r[1]), p)];
 }
 
-function sizes(p) {
+function sizes(p, open) {  // 변마다의 길이와, 맨 끝에 면적(open이면 이어진 길이의 합)
   const n = p.map((_, i) => p[(i + 1) % p.length]);
+  if (open) { const s = p.slice(1).map((q, i) => len(sub(q, p[i]))); return [...s, s.reduce((a, b) => a + b)]; }
   return [...p.map((q, i) => len(sub(n[i], q))), Math.abs(p.reduce((s, q, i) => s + q[0] * n[i][1] - q[1] * n[i][0], 0)) / 2];
 }
 
@@ -153,17 +154,17 @@ export function calibrate(shots, ref, cam) {
   return { f, k1: 0, k2: 0, err };
 }
 
-/** corners: 기준의 네 모서리, points: 물체 꼭짓점(click: 그 흔들림 px), ref: 기준의 [긴 쪽, 짧은 쪽]. 실패하면 Error(message = 안내문 이름). */
-export function measure({ corners, points, ref, cam, lift = 0, click = CLICK }) {
-  if (points.length < 3) throw Error('needPoints');
-  if (crosses(points)) throw Error('crossed');
+/** corners: 기준의 네 모서리, points: 물체 꼭짓점(click: 그 흔들림 px), ref: 기준의 [긴 쪽, 짧은 쪽], open: 둘러싸지 않고 이어진 길이만 잰다(점 2개부터). 실패하면 Error(message = 안내문 이름). */
+export function measure({ corners, points, ref, cam, lift = 0, click = CLICK, open = false }) {
+  if (points.length < (open ? 2 : 3)) throw Error('needPoints');
+  if (!open && crosses(points)) throw Error('crossed');
   const [w, h] = ref;
   const run = (c, p, cam, shapes) => {
     const seen = c.map(q => normalize(q, cam));
     const best = shapes.map(s => ({ s, ...pose(s, seen) })).filter(b => b.R).sort((a, b) => a.cost - b.cost)[0];
     if (!best) return null;
     const flat = p.map(q => onPlane(normalize(q, cam), best, lift));
-    return flat.every(Boolean) ? { ...best, value: sizes(flat) } : null;
+    return flat.every(Boolean) ? { ...best, value: sizes(flat, open) } : null;
   };
   const got = run(corners, points, cam, [box(w, h), box(h, w)]);  // 기준을 가로로 놓았는지 세로로 놓았는지
   if (!got) throw Error('tooSteep');
@@ -178,7 +179,8 @@ export function measure({ corners, points, ref, cam, lift = 0, click = CLICK }) 
   }
   if (runs.length < 100) throw Error('tooSteep');
   const error = got.value.map((v, i) => runs.map(r => Math.abs(r[i] - v)).sort((a, b) => a - b)[Math.floor(runs.length * .95)]);
-  return { sides: got.value.slice(0, -1), sideErrors: error.slice(0, -1), area: got.value[got.value.length - 1], areaError: error[error.length - 1] };
+  const whole = got.value[got.value.length - 1], off = error[error.length - 1];
+  return { sides: got.value.slice(0, -1), sideErrors: error.slice(0, -1), ...(open ? { total: whole, totalError: off } : { area: whole, areaError: off }) };
 }
 
 /** 대충 찍은 네 점 근처의 테두리를 찾아 직선끼리 만나는 점을 돌려준다. gray(x0, y0, w, h)는 흑백 조각을 준다. */

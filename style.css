@@ -36,7 +36,7 @@ i { font-style: normal; color: var(--soft); }
 #loupe { position: fixed; top: calc(8px + env(safe-area-inset-top)); width: 130px; height: 130px; border: 3px solid var(--go); border-radius: 50%; pointer-events: none; z-index: 2; }
 #result { background: var(--panel); border-radius: 12px; padding: 16px; margin: 14px 0; }
 #size { display: block; font-size: clamp(24px, 7.5vw, 36px); font-weight: 700; line-height: 1.25; }
-#area { font-size: 20px; } #sides { list-style: none; padding: 0; color: var(--soft); font-variant-numeric: tabular-nums; }
+#area, #round { font-size: 20px; } #sides { list-style: none; padding: 0; color: var(--soft); font-variant-numeric: tabular-nums; }
 #sides li { display: flex; justify-content: space-between; margin: 2px 0; } #share { width: 100%; }
 dialog { border: 0; border-radius: 14px; background: var(--bg); color: var(--ink); width: min(92vw, 420px); padding: 20px; } dialog::backdrop { background: #0008; }
 dialog .primary { width: 100%; margin-top: 12px; }
@@ -44,9 +44,10 @@ dialog .primary { width: 100%; margin-top: 12px; }
 .guide path, .guide rect { stroke-linejoin: round; stroke-width: 2.5; }
 .guide { background: var(--panel); border-radius: 12px; }
 .guide text { paint-order: stroke; stroke: var(--panel); stroke-width: 5px; }
-.g-floor { fill: var(--bg); } .g-card { fill: var(--go); stroke: var(--go-ink); } .g-stripe { fill: var(--go-ink); }
-.g-phone { fill: var(--ink); stroke: var(--soft); } .g-screen { fill: var(--bg); stroke: var(--ink); stroke-width: 4; }
-.g-dash, .g-sight { fill: none; stroke: var(--soft); stroke-dasharray: 5 5; } .g-sight { stroke: var(--bad); }
+.g-floor { fill: var(--bg); } .g-card { fill: #1fa7b8; stroke: #0c5560; } .g-stripe { fill: #0c5560; }
+.g-now { fill: var(--go); stroke: var(--go-ink); } .g-done { fill: #1e8f50; stroke: #1e8f50; } .g-next { fill: var(--bg); stroke: var(--soft); stroke-dasharray: 5 5; }
+.g-sight { fill: none; stroke: var(--bad); stroke-dasharray: 5 5; } .g-walk, .g-tip { fill: none; stroke: #2f7de1; } .guide .g-walk { stroke-width: 4; }
+.guide .g-num { font-size: 27px; stroke: none; } .g-num-now { fill: var(--go-ink); } .g-num-done { fill: #fff; }
 #home, #check, #setup, footer { max-width: 640px; margin-left: auto; margin-right: auto; }
 /* 가로로 넓은 화면(태블릿, 펼친 폴더블, 눕힌 휴대폰): 왼쪽에 사진, 오른쪽에 조작과 결과 */
 @media (orientation: landscape) and (min-width: 600px) {
@@ -54,8 +55,8 @@ dialog .primary { width: 100%; margin-top: 12px; }
   #home, #check, #setup, footer { max-width: 1000px; }
   #home, #check.split, #work { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); column-gap: 28px; align-items: start; }
   #home { grid-template-rows: auto auto 1fr; } #home > * { grid-column: 1; } #home > ol { grid-column: 2; grid-row: 1 / -1; }
-  #check.split { grid-template-rows: repeat(4, auto) 1fr; } #check.split > * { grid-column: 2; } #check.split > .guide { grid-column: 1; grid-row: 1 / -1; }
-  #work { grid-template-columns: minmax(0, 1.8fr) minmax(260px, 1fr); grid-template-rows: repeat(6, auto) 1fr; } #work > * { grid-column: 2; }
+  #check.split { grid-template-rows: repeat(5, auto) 1fr; } #check.split > * { grid-column: 2; } #check.split > .guide { grid-column: 1; grid-row: 1 / -1; }
+  #work { grid-template-columns: minmax(0, 1.8fr) minmax(260px, 1fr); grid-template-rows: repeat(7, auto) 1fr; } #work > * { grid-column: 2; }
   #work > #stage { grid-column: 1; grid-row: 1 / -1; position: sticky; top: 8px; max-height: max(100vh - 84px, 260px); max-height: max(100dvh - 84px, 260px); }
 }
 h1:lang(ja) { word-break: keep-all; }  /* 「サイズ」 중간에서 줄이 바뀌지 않게. 끊을 곳은 문구의 \u200B */

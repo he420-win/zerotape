@@ -30,13 +30,14 @@ try { const s = JSON.parse(localStorage.getItem('zerotape') || '{}').lang, ok = 
     </div>
   </section>
 
-  <section id="check" hidden>
+  <section id="check" class="split" hidden>
     <h2><span data-t="check"></span> <span id="count"></span></h2>
+    <p class="quiet" data-t="checkMove"></p>
     <p id="checksay" role="status"></p>
     <div id="guide" class="guide"></div>
     <p class="quiet" id="tip" data-t="checkTip"></p>
     <div class="go">
-      <label class="primary" id="snap"><span data-t="take"></span><input type="file" id="test" accept="image/*" capture="environment"></label>
+      <label class="primary" id="snap"><span id="snapsay"></span><input type="file" id="test" accept="image/*" capture="environment"></label>
       <button id="leave" data-t="close"></button>
     </div>
   </section>
@@ -44,6 +45,9 @@ try { const s = JSON.parse(localStorage.getItem('zerotape') || '{}').lang, ok = 
   <section id="work" hidden>
     <div class="row" role="group">
       <button id="auto" data-t="auto" aria-pressed="true"></button><button id="dots" data-t="dots" aria-pressed="false"></button>
+    </div>
+    <div class="row" role="group" id="kind" hidden>
+      <button id="line" data-t="length" aria-pressed="false"></button><button id="plane" data-t="area" aria-pressed="true"></button>
     </div>
     <p id="say" role="status"></p>
     <div id="stage"><canvas id="view" tabindex="0"></canvas></div>
@@ -54,6 +58,7 @@ try { const s = JSON.parse(localStorage.getItem('zerotape') || '{}').lang, ok = 
       <p class="quiet" id="lifthelp" data-t="liftHelp"></p>
       <output id="size"></output>
       <div id="area"></div>
+      <div id="round"></div>
       <ul id="sides"></ul>
       <button id="share" class="primary" data-t="share"></button>
       <p class="quiet" data-t="note"></p>
